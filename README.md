@@ -88,3 +88,7 @@ See `example.env` for every variable: `VIKUNJA_URL`/`VIKUNJA_TOKEN`
 (optional — omit when NoteDiscovery runs without authentication), plus
 optional `NINMU_AUTH_TOKEN`, `LIST_DEFAULT_LIMIT`, `LIST_MAX_LIMIT`,
 `CORS_ORIGINS`.
+
+## 📄 License
+
+Licensed under the GNU Affero General Public License v3.0 — see [LICENSE](LICENSE).
