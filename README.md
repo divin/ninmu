@@ -1,15 +1,11 @@
-# Ninmu (任務)
+# Ninmu 任務
 
-Self-hosted MCP server exposing a **focused tool set** for [Vikunja](https://vikunja.io)
-tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.
-Built for local LLMs with small context windows: instead of the ~80 tools the
-upstreams' own MCP servers expose, Ninmu offers exactly **21 terse tools** whose
-responses are short, pre-summarized strings.
+**Ninmu (任務, *task*) is a self-hosted MCP server that exposes a focused tool set for [Vikunja](https://vikunja.io) tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.** It is built for local LLMs with small context windows: instead of the ~80 tools the upstreams' own MCP servers expose, Ninmu offers exactly **21 terse tools** whose responses are short, pre-summarized strings.
 
 Ninmu talks to both upstreams through their plain REST APIs — it does not proxy
 their MCP endpoints.
 
-## Tools
+## 🛠️ Tools
 
 | Tool | Purpose |
 |------|---------|
@@ -39,7 +35,7 @@ Responses are terse ("Created task #123 \"Fix garage door\" in project 1."),
 list endpoints default to 20 items with a hard max of 100 and tell you when
 results were truncated.
 
-## Notes on behavior
+## 🧠 Notes on behavior
 
 - **Status = kanban bucket.** Vikunja has no todo/in-progress/done status
   field; `bucket_list` discovers a project's buckets and `task_set_bucket`
@@ -49,7 +45,7 @@ results were truncated.
 - **Tags are YAML frontmatter.** `note_create` with tags prepends
   `tags: [...]` frontmatter, which is how NoteDiscovery models tags.
 
-## Deployment
+## 🚀 Deployment
 
 ```bash
 cp example.env .env   # fill in URLs and tokens
@@ -74,7 +70,9 @@ The MCP endpoint is served over streamable HTTP at `http://<host>:9093/mcp`
 
 With `NINMU_AUTH_TOKEN` set, add `"headers": {"Authorization": "Bearer <token>"}`.
 
-## Local development
+## 🧪 Development
+
+Use Python 3.12, [`uv`](https://github.com/astral-sh/uv), and [`just`](https://just.systems/man/en/):
 
 ```bash
 just          # format, lint, isort, test
@@ -83,7 +81,7 @@ just test     # pytest
 just run      # run the server locally (uses .env)
 ```
 
-## Configuration
+## ⚙️ Configuration
 
 See `example.env` for every variable: `VIKUNJA_URL`/`VIKUNJA_TOKEN`
 (required), `NOTEDISCOVERY_URL` (required) and `NOTEDISCOVERY_API_KEY`
