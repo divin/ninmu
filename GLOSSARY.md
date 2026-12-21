@@ -7,6 +7,23 @@ Terms used in Ninmu's code, tests, and documentation.
 A task created without a `project_id`. OpenTodo treats projectless tasks as
 the Inbox, so `task_create` omits the project when none is given.
 
+## Homes
+
+The flat (single-layer) project homes for tasks, per the Open Loops
+method. One home per task; no subprojects.
+
+- **Beats** — music.
+- **Faceless Consumer** — YouTube projects (future).
+- **Golem** — local AI tasks only (e.g. kamo).
+- **Backlog** — someday/maybe parking lot.
+
+Focus, Shopping, and Ongoing are dissolving: Focus was a temporary
+"this period" lens, Shopping a wishlist, Ongoing only a parent. Their
+tasks file into the homes above or stay deadline-bound in Focus until
+the period ends. Moves between projects are UI-only: each project has
+its own sharing scope, so the MCP token cannot relocate tasks between
+them (`scope_change`).
+
 ## Terse response
 
 The deliberately short string each tool returns (e.g. `Created task #123
