@@ -21,8 +21,9 @@ class ConfigError(Exception):
 class Config:
     """Server configuration loaded from environment."""
 
-    vikunja_url: str
-    vikunja_token: str | None
+    todo_mcp_url: str
+    todo_api_token: str | None
+    timezone_name: str
     notediscovery_url: str
     notediscovery_api_key: str | None
     mcp_auth_token: str | None
@@ -30,16 +31,18 @@ class Config:
     list_max_limit: int
 
     def validate(self) -> None:
-        """Require the Vikunja token and both URLs (fail-fast).
+        """Require the todo token and both URLs (fail-fast).
 
         ``NOTEDISCOVERY_API_KEY`` is optional: a NoteDiscovery instance may
         run without authentication, in which case the client sends no
         ``X-API-Key`` header.
         """
-        if not self.vikunja_token:
-            raise ConfigError("Upstream credentials incomplete, missing: VIKUNJA_TOKEN")
-        if not self.vikunja_url:
-            raise ConfigError("VIKUNJA_URL is required")
+        if not self.todo_api_token:
+            raise ConfigError(
+                "Upstream credentials incomplete, missing: TODO_API_TOKEN"
+            )
+        if not self.todo_mcp_url:
+            raise ConfigError("TODO_MCP_URL is required")
         if not self.notediscovery_url:
             raise ConfigError("NOTEDISCOVERY_URL is required")
 
@@ -53,8 +56,9 @@ def _get_env_var(name: str) -> str | None:
 def load_config() -> Config:
     """Load configuration from environment variables."""
     return Config(
-        vikunja_url=_get_env_var("VIKUNJA_URL") or "",
-        vikunja_token=_get_env_var("VIKUNJA_TOKEN"),
+        todo_mcp_url=_get_env_var("TODO_MCP_URL") or "",
+        todo_api_token=_get_env_var("TODO_API_TOKEN"),
+        timezone_name=_get_env_var("TIMEZONE") or "Europe/Berlin",
         notediscovery_url=_get_env_var("NOTEDISCOVERY_URL") or "",
         notediscovery_api_key=_get_env_var("NOTEDISCOVERY_API_KEY"),
         mcp_auth_token=_get_env_var("NINMU_AUTH_TOKEN"),

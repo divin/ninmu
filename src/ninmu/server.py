@@ -1,10 +1,10 @@
-"""FastMCP server assembly: 21 focused tools over two upstream APIs."""
+"""FastMCP server assembly: 19 focused tools over two upstream services."""
 
 from __future__ import annotations
 
 import re
 import textwrap
-from datetime import UTC, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastmcp import FastMCP
@@ -14,29 +14,24 @@ from starlette.responses import JSONResponse
 
 from ninmu.auth import StaticTokenVerifier
 from ninmu.clients.notediscovery import NoteDiscoveryClient, UpstreamError
-from ninmu.clients.vikunja import NoKanbanView, VikunjaClient
+from ninmu.clients.todo import TodoClient
 from ninmu.config import Config
 
-# Vikunja priority numbers, for terse display in task lists.
-_PRIORITY_NAMES = {1: "low", 2: "medium", 3: "high", 4: "urgent", 5: "do-now"}
+# Todo priority numbers, for terse display in task lists.
+# 1 is the highest, 4 is the default.
+_PRIORITY_NAMES = {1: "highest", 2: "high", 3: "medium", 4: "default"}
 
 
 async def _guard(awaitable):
-    """Await an upstream call, turning UpstreamError into a ToolError.
-
-    NoKanbanView is re-raised as-is so callers can respond with a
-    friendlier message than a generic upstream failure.
-    """
+    """Await an upstream call, turning UpstreamError into a ToolError."""
     try:
         return await awaitable
-    except NoKanbanView:
-        raise
     except UpstreamError as e:
         raise ToolError(str(e)) from e
 
 
 # Upper bound for note_get output: a full note can dwarf a small local
-# model's context, so long contents are clipped with a notice.
+# model's context, so long contents are clipped.
 NOTE_GET_MAX_CHARS = 4000
 
 # NoteDiscovery wraps search hits in this tag to highlight them in the UI.
@@ -45,7 +40,7 @@ _SEARCH_MARK_CLOSE = "</mark>"
 
 
 def _clip(item_count: int, limit: int) -> str:
-    """Format a 'more available' notice when results were truncated."""
+    """Format a 'more available' notice when results are truncated."""
     if item_count > limit:
         return (
             f" ... ({item_count} total; showing {limit} — narrow with a filter "
@@ -63,52 +58,54 @@ def _validate_limit(limit: int, config: Config) -> int:
 
 def _format_task_line(task: dict) -> str:
     """Format one task as a terse list line shared by all task list views."""
-    line = f"- #{task['id']} {task.get('title', '(untitled)')}"
-    if task.get("project_id"):
-        line += f" (project #{task['project_id']})"
-    # bucket_id 0/None means "no bucket", so only show real ones.
-    if task.get("bucket_id"):
-        line += f" [bucket #{task['bucket_id']}]"
-    if task.get("due_date"):
-        line += f" due {task['due_date'][:10]}"
+    line = f"- {task['id']} {task.get('title', '(untitled)')}"
+    line += f" (project {task.get('project') or 'Inbox'})"
+    if task.get("due"):
+        line += f" due {task['due']}"
     priority = task.get("priority")
     if priority:
         line += f" [{_PRIORITY_NAMES.get(priority, f'p{priority}')}]"
-    if task.get("done"):
+    if task.get("completed"):
         line += " (done)"
     return line
 
 
 def _validate_due_date(due_date: str | None) -> str | None:
-    """Normalize an ISO date/datetime string for Vikunja."""
+    """Validate an ISO date/datetime string, returning it unchanged.
+
+    The todo client converts the string into its floating due payload,
+    so this only guards against values the client would reject.
+    """
     if due_date is None:
         return None
     try:
-        parsed = datetime.fromisoformat(due_date)
+        datetime.fromisoformat(due_date)
     except ValueError as e:
         raise ToolError(
             f"Invalid due_date: {due_date!r}. Use ISO format, e.g. 2026-04-01."
         ) from e
-    if "T" not in due_date:
-        parsed = parsed.replace(hour=0, minute=0)
-    if parsed.tzinfo is None:
-        # Vikunja rejects timezone-less datetimes (HTTP 400), so assume UTC.
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.isoformat()
+    return due_date
+
+
+def _today_in_timezone(timezone_name: str) -> date:
+    """Return today's date as seen in the configured IANA timezone."""
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo(timezone_name)).date()
 
 
 def build_server(
     config: Config,
-    vikunja: Any | None = None,
+    todo: Any | None = None,
     notediscovery: Any | None = None,
 ) -> FastMCP:
-    """Build the FastMCP server with all 21 tools.
+    """Build the FastMCP server with all 19 tools.
 
     Parameters
     ----------
     config : Config
         Loaded configuration (URLs, tokens, limits).
-    vikunja : VikunjaClient, optional
+    todo : TodoClient, optional
         Injected client (used by tests); built from config when omitted.
     notediscovery : NoteDiscoveryClient, optional
         Injected client (used by tests); built from config when omitted.
@@ -119,8 +116,12 @@ def build_server(
         The assembled server, ready to be served over streamable HTTP.
     """
     config.validate()
-    if vikunja is None:
-        vikunja = VikunjaClient(config.vikunja_url, config.vikunja_token or "")
+    if todo is None:
+        todo = TodoClient(
+            config.todo_mcp_url,
+            token=config.todo_api_token or "",
+            timezone_name=config.timezone_name,
+        )
     if notediscovery is None:
         notediscovery = NoteDiscoveryClient(
             config.notediscovery_url, config.notediscovery_api_key
@@ -136,12 +137,12 @@ def build_server(
         instructions=textwrap.dedent("""\
             Focused tools for two homelab services:
 
-            Vikunja (tasks): `project_list`, `bucket_list`, `task_create`,
-            `task_list`, `task_get`, `task_update`, `task_set_bucket`,
-            `task_set_done`, `task_comment`, `task_delete`, `task_search`,
-            `task_overview`.
-            A task's "status" is its kanban bucket. Discover valid buckets
-            with `bucket_list`, then move a task with `task_set_bucket`.
+            Todo app (tasks): `project_list`, `task_create`, `task_list`,
+            `task_get`, `task_update`, `task_set_done`, `task_comment`,
+            `task_delete`, `task_search`, `task_overview`.
+            Task ids and project ids are UUID strings. A task created
+            without a project lands in the Inbox. Priority is 1 (highest)
+            to 4 (default). `task_delete` moves a task to the Trash.
 
             NoteDiscovery (notes): `folder_list`, `note_list`, `note_get`,
             `note_search`, `note_create`, `note_append`, `note_edit`,
@@ -156,77 +157,74 @@ def build_server(
     async def healthz(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "healthy", "service": "ninmu"})
 
-    # --- Vikunja tools ---------------------------------------------------
+    # --- Todo tools -----------------------------------------------------
 
     @mcp.tool(
         name="project_list",
-        description="List Vikunja projects (id + title). Call this first to resolve a project id.",
+        description="List todo projects (id, name, open task count). Call this first to resolve a project id.",
     )
     async def project_list() -> str:
-        projects = await _guard(vikunja.list_projects())
+        projects = await _guard(todo.list_projects())
         if not projects:
             return "No projects found."
-        lines = [f"- #{p['id']} {p.get('title', '(untitled)')}" for p in projects]
-        return "Vikunja projects:\n" + "\n".join(lines)
-
-    @mcp.tool(
-        name="bucket_list",
-        description="List the kanban buckets (valid task statuses) of a project, with ids.",
-    )
-    async def bucket_list(project_id: int) -> str:
-        try:
-            buckets = await _guard(vikunja.list_buckets(project_id))
-        except NoKanbanView:
-            return (
-                f"Project {project_id} has no kanban view, so there are "
-                "no buckets to list."
-            )
-        lines = [f"- #{b['id']} {b['title']} ({b['count']} tasks)" for b in buckets]
-        return f"Buckets for project {project_id}:\n" + "\n".join(lines)
+        lines = [
+            f"- {p['id']} {p.get('name', '(untitled)')} ({p.get('open_count', 0)} open)"
+            for p in projects
+        ]
+        return "Todo projects:\n" + "\n".join(lines)
 
     @mcp.tool(
         name="task_create",
-        description="Create a task in a Vikunja project. Returns the new task id.",
+        description=(
+            "Create a task. Optional: project_id (omit for the Inbox), "
+            "description, due_date (ISO date, e.g. 2026-04-01), priority "
+            "(1 highest, 4 default). Returns the new task id."
+        ),
     )
     async def task_create(
-        project_id: int,
         title: str,
+        project_id: str | None = None,
         description: str | None = None,
         due_date: str | None = None,
-        bucket_id: int | None = None,
+        priority: int | None = None,
     ) -> str:
         due = _validate_due_date(due_date)
-        task = await _guard(
-            vikunja.create_task(
-                project_id,
+        if priority is not None and not 1 <= priority <= 4:
+            raise ToolError("priority must be between 1 (highest) and 4 (default).")
+        try:
+            task = await todo.create_task(
                 title,
+                project_id=project_id,
                 description=description,
                 due_date=due,
-                bucket_id=bucket_id,
+                priority=priority,
             )
-        )
+        except ValueError as e:
+            raise ToolError(str(e)) from e
         extras = [
             part
             for part in (
                 description and "description set",
-                due and f"due {due}",
-                bucket_id is not None and f"bucket #{bucket_id}",
+                due and f"due {due[:10]}",
+                priority is not None and f"priority {priority}",
             )
             if part
         ]
         suffix = f" ({'; '.join(extras)})" if extras else ""
-        return f'Created task #{task["id"]} "{title}" in project {project_id}{suffix}.'
+        destination = f" in project {project_id}" if project_id else " in the Inbox"
+        return f'Created task {task["id"]} "{title}"{destination}{suffix}.'
 
     @mcp.tool(
         name="task_list",
         description=(
-            "List tasks in a project to find the one you want to update. "
-            "Optional: search text, include_done (default hides done tasks), limit. "
-            "Bucket (status) is not a filter: v2 has no per-bucket listing."
+            "List tasks. Optional: project_id (omit for all projects), "
+            "search text, include_done (default hides done tasks), limit. "
+            "With search, results come from a text search and are "
+            "filtered by project_id when given."
         ),
     )
     async def task_list(
-        project_id: int,
+        project_id: str | None = None,
         search: str | None = None,
         include_done: bool = False,
         limit: int | None = None,
@@ -234,39 +232,35 @@ def build_server(
         limit = _validate_limit(
             limit if limit is not None else config.list_default_limit, config
         )
-        tasks = await _guard(
-            vikunja.list_tasks(
-                project_id,
-                search=search,
-                include_done=include_done,
-                limit=limit,
+        if search:
+            tasks = await _guard(
+                todo.search_tasks(search, include_completed=include_done, limit=limit)
             )
-        )
+            if project_id is not None:
+                tasks = [t for t in tasks if t.get("project_id") == project_id]
+        else:
+            tasks = await _guard(
+                todo.list_tasks(
+                    project_id=project_id, include_completed=include_done, limit=limit
+                )
+            )
         if not tasks:
             return "No matching tasks."
         lines = [_format_task_line(t) for t in tasks]
         notice = (
-            "\n(limit reached — refine with search/bucket_id, or pass a larger limit)"
+            "\n(limit reached — refine with search, or pass a larger limit)"
             if len(tasks) >= limit
             else ""
         )
         return "Tasks:\n" + "\n".join(lines) + notice
 
     @mcp.tool(
-        name="task_set_bucket",
-        description="Change a task's status by moving it to a kanban bucket (e.g. todo → in progress).",
-    )
-    async def task_set_bucket(task_id: int, bucket_id: int) -> str:
-        await _guard(vikunja.set_bucket(task_id, bucket_id))
-        return f"Task #{task_id} moved to bucket #{bucket_id}."
-
-    @mcp.tool(
         name="task_comment",
-        description="Add a comment to a Vikunja task.",
+        description="Add a comment to a task by id.",
     )
-    async def task_comment(task_id: int, comment: str) -> str:
-        await _guard(vikunja.add_comment(task_id, comment))
-        return f"Comment added to task #{task_id}."
+    async def task_comment(task_id: str, comment: str) -> str:
+        await _guard(todo.add_comment(task_id, comment))
+        return f"Comment added to task {task_id}."
 
     @mcp.tool(
         name="task_search",
@@ -283,7 +277,7 @@ def build_server(
             limit if limit is not None else config.list_default_limit, config
         )
         tasks = await _guard(
-            vikunja.search_tasks(query, limit=limit, include_done=include_done)
+            todo.search_tasks(query, include_completed=include_done, limit=limit)
         )
         if not tasks:
             return f'No tasks matching "{query}".'
@@ -305,28 +299,23 @@ def build_server(
     async def task_overview(days: int = 7) -> str:
         if not 1 <= days <= 30:
             raise ToolError("days must be between 1 and 30.")
+        today = _today_in_timezone(config.timezone_name)
+        due_to = (today + timedelta(days=days)).isoformat()
         tasks = await _guard(
-            vikunja.search_tasks(
-                filter_expr=f"due_date < now+{days}d",
-                limit=100,
-                sort_by="due_date",
-            )
+            todo.list_tasks(include_completed=False, limit=100, due_to=due_to)
         )
         if not tasks:
             return f"No overdue tasks and nothing due in the next {days} days."
 
-        now = datetime.now().astimezone()
         buckets: dict[str, list[str]] = {"overdue": [], "today": [], "upcoming": []}
         for t in tasks:
             try:
-                due = datetime.fromisoformat(t["due_date"])
-            except (KeyError, ValueError):
-                # A task without a usable due_date cannot be placed in a
-                # time bucket; the server-side filter should exclude it.
+                due = date.fromisoformat(t["due"])
+            except (KeyError, TypeError, ValueError):
                 continue
-            if due < now:
+            if due < today:
                 buckets["overdue"].append(_format_task_line(t))
-            elif due.date() == now.date():
+            elif due == today:
                 buckets["today"].append(_format_task_line(t))
             else:
                 buckets["upcoming"].append(_format_task_line(t))
@@ -346,17 +335,16 @@ def build_server(
 
     @mcp.tool(
         name="task_get",
-        description="Fetch one Vikunja task by id: title, description, due date, bucket, priority, done.",
+        description="Fetch one task by id: title, description, due date, project, priority, done.",
     )
-    async def task_get(task_id: int) -> str:
-        task = await _guard(vikunja.get_task(task_id))
-        lines = [f"Task #{task['id']}: {task.get('title', '(untitled)')}"]
-        if task.get("done"):
+    async def task_get(task_id: str) -> str:
+        task = await _guard(todo.get_task(task_id))
+        lines = [f"Task {task['id']}: {task.get('title', '(untitled)')}"]
+        if task.get("completed"):
             lines.append("Status: done")
-        if task.get("due_date"):
-            lines.append(f"Due: {task['due_date'][:10]}")
-        if task.get("bucket_id"):
-            lines.append(f"Bucket: #{task['bucket_id']}")
+        if task.get("due"):
+            lines.append(f"Due: {task['due']}")
+        lines.append(f"Project: {task.get('project') or 'Inbox'}")
         priority = task.get("priority")
         if priority:
             lines.append(f"Priority: {_PRIORITY_NAMES.get(priority, f'p{priority}')}")
@@ -368,56 +356,67 @@ def build_server(
     @mcp.tool(
         name="task_update",
         description=(
-            "Update a Vikunja task. Only provided fields change. "
-            "priority: 1 low, 2 medium, 3 high, 4 urgent, 5 do-now. "
+            "Update a task. Only provided fields change. "
+            "priority: 1 highest, 4 default. "
             "due_date: ISO date, e.g. 2026-04-01."
         ),
     )
     async def task_update(
-        task_id: int,
+        task_id: str,
         title: str | None = None,
         description: str | None = None,
         due_date: str | None = None,
         priority: int | None = None,
     ) -> str:
         due = _validate_due_date(due_date)
-        await _guard(
-            vikunja.update_task(
-                task_id,
-                title=title,
-                description=description,
-                due_date=due,
-                priority=priority,
+        if priority is not None and not 1 <= priority <= 4:
+            raise ToolError("priority must be between 1 (highest) and 4 (default).")
+        changed: list[str] = []
+        if title is not None or description is not None or priority is not None:
+            try:
+                await todo.update_task(
+                    task_id,
+                    title=title,
+                    description=description,
+                    priority=priority,
+                )
+            except ValueError as e:
+                raise ToolError(str(e)) from e
+            changed.extend(
+                name
+                for name, value in (
+                    ("title", title),
+                    ("description", description),
+                    ("priority", priority),
+                )
+                if value is not None
             )
-        )
-        changed = [
-            name
-            for name, value in (
-                ("title", title),
-                ("description", description),
-                ("due_date", due),
-                ("priority", priority),
-            )
-            if value is not None
-        ]
-        return f"Task #{task_id} updated ({', '.join(changed)})."
+        if due is not None:
+            await _guard(todo.schedule_task(task_id, due))
+            changed.append("due_date")
+        if not changed:
+            raise ToolError("task_update requires at least one field to change.")
+        return f"Task {task_id} updated ({', '.join(changed)})."
 
     @mcp.tool(
         name="task_set_done",
-        description="Mark a Vikunja task done (default) or reopen it with done=false.",
+        description="Mark a task done (default) or reopen it with done=false.",
     )
-    async def task_set_done(task_id: int, done: bool = True) -> str:
-        await _guard(vikunja.set_task_done(task_id, done))
+    async def task_set_done(task_id: str, done: bool = True) -> str:
+        await _guard(todo.set_done(task_id, done))
         state = "done" if done else "reopened"
-        return f"Task #{task_id} marked {state}."
+        return f"Task {task_id} marked {state}."
 
     @mcp.tool(
         name="task_delete",
-        description="Permanently delete a Vikunja task by id. There is no undo.",
+        description=(
+            "Move a task to the Trash by id. It can be restored in the "
+            "todo app; tasks created outside this token cannot be trashed."
+        ),
     )
-    async def task_delete(task_id: int) -> str:
-        await _guard(vikunja.delete_task(task_id))
-        return f"Task #{task_id} deleted."
+    async def task_delete(task_id: str) -> str:
+        await _guard(todo.trash_task(task_id))
+        return f"Task {task_id} moved to the Trash."
 
     # --- NoteDiscovery tools --------------------------------------------
 

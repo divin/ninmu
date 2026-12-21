@@ -13,8 +13,9 @@ services:
     container_name: ninmu
     restart: unless-stopped
     environment:
-      VIKUNJA_URL: ${VIKUNJA_URL:?Set VIKUNJA_URL in .env}
-      VIKUNJA_TOKEN: ${VIKUNJA_TOKEN:?Set VIKUNJA_TOKEN in .env}
+      TODO_MCP_URL: ${TODO_MCP_URL:?Set TODO_MCP_URL in .env}
+      TODO_API_TOKEN: ${TODO_API_TOKEN:?Set TODO_API_TOKEN in .env}
+      TIMEZONE: ${TIMEZONE:-Europe/Berlin}
       NOTEDISCOVERY_URL: ${NOTEDISCOVERY_URL:?Set NOTEDISCOVERY_URL in .env}
       NOTEDISCOVERY_API_KEY: ${NOTEDISCOVERY_API_KEY:?Set NOTEDISCOVERY_API_KEY in .env}
       # Optional: set to require a bearer token on MCP endpoints.

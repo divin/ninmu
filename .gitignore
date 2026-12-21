@@ -12,6 +12,9 @@ wheels/
 # Local secrets
 .env
 
+# Local plan (spec, not shipped)
+PLAN.md
+
 # Tool caches
 .ruff_cache/
 .pytest_cache/

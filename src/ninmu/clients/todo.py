@@ -1,0 +1,402 @@
+"""Generic MCP-based todo client.
+
+Connects to a todo app's streamable-HTTP MCP server using a Bearer API
+token and exposes only the task operations ninmu needs. Nothing in this
+module is tied to a particular todo app: the endpoint, token, and
+due-date timezone come from configuration, and the tool names
+(``create_tasks``, ``list_tasks``, ...) are the only app-specific
+surface. Batch writes return ``results``; task titles live in
+``untrusted_text``; listing paginates by cursor. The client normalizes
+upstream payloads into plain dicts the server formats terse.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import date, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from pydantic_ai.mcp import FastMCPClient, MCPToolset
+
+JsonResponse = dict[str, Any] | list[Any]
+
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?"
+    r"(?:[Zz]|[+-]\d{2}:?\d{2})?$"
+)
+
+
+class UpstreamError(Exception):
+    """A todo MCP tool call failed."""
+
+
+class TodoClient:
+    """Call a todo app's MCP task tools and normalize the results.
+
+    Parameters
+    ----------
+    mcp_url : str
+        Absolute URL of the todo app's streamable-HTTP MCP endpoint, for
+        example ``http://host.docker.internal:9018/mcp``.
+    token : str
+        Bearer API token (``ot_`` prefix in OpenTodo) with permission to
+        read and write tasks.
+    timezone_name : str, optional
+        IANA time zone used to interpret wall-clock times in due dates
+        and to scope listings. Defaults to ``"UTC"``.
+    transport : object or None, optional
+        Internal override with the same interface as ``FastMCPClient``
+        (for example an in-process FastMCP server) used by tests.
+    timeout : float, optional
+        Per-request timeout in seconds.
+
+    Raises
+    ------
+    ValueError
+        If the MCP URL or token is invalid.
+    """
+
+    # Upstream caps a single list page at 200; ask for the page we need
+    # but never more than that.
+    _MAX_PAGE_SIZE = 200
+
+    def __init__(
+        self,
+        mcp_url: str,
+        *,
+        token: str,
+        timezone_name: str = "UTC",
+        transport: Any | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        parsed = urlsplit(mcp_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Todo MCP URL must be an absolute HTTP(S) URL")
+        if parsed.query or parsed.fragment:
+            raise ValueError("Todo MCP URL must not include a query or fragment")
+        if not token:
+            raise ValueError("Todo API token must not be empty")
+
+        self._timezone_name = timezone_name
+        if transport is None:
+            self._client = FastMCPClient(str(mcp_url), auth=token, timeout=timeout)
+        else:
+            self._client = FastMCPClient(transport, timeout=timeout)
+        self._toolset = MCPToolset(self._client, tool_error_behavior="error")
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """List non-archived projects with open counts.
+
+        Returns
+        -------
+        list of dict
+            Projects with ``id`` (UUID string), ``name``, and
+            ``open_count``.
+        """
+        payload = await self._call("list_projects", {"include_archived": False})
+        projects = payload.get("projects", []) if isinstance(payload, dict) else []
+        return [
+            {
+                "id": project["id"],
+                "name": _untrusted_text(project).get("name") or "(untitled)",
+                "open_count": project.get("open_count", 0),
+            }
+            for project in projects
+            if isinstance(project, dict) and not project.get("archived")
+        ]
+
+    async def create_task(
+        self,
+        title: str,
+        *,
+        project_id: str | None = None,
+        description: str | None = None,
+        due_date: str | None = None,
+        priority: int | None = None,
+    ) -> dict[str, Any]:
+        """Create a task; omitting ``project_id`` lands it in the Inbox.
+
+        Parameters
+        ----------
+        title : str
+            Task title. Must be non-empty after stripping whitespace.
+        project_id : str or None, optional
+            Project id (UUID string). ``None`` creates a projectless
+            task, which is the Inbox.
+        description : str or None, optional
+            Optional task description (Markdown).
+        due_date : str or None, optional
+            Optional due date as an ISO 8601 date or datetime.
+        priority : int or None, optional
+            Priority 1 (highest) to 4 (default).
+
+        Returns
+        -------
+        dict
+            The created task, at least ``id``.
+        """
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("Task title must not be empty")
+        if priority is not None and not 1 <= priority <= 4:
+            raise ValueError("priority must be between 1 (highest) and 4 (default)")
+        item: dict[str, Any] = {"title": title}
+        if project_id is not None:
+            item["project_id"] = project_id
+        if description is not None:
+            item["description"] = description
+        if due_date is not None:
+            item["due"] = parse_due_date(due_date, self._timezone_name)
+        if priority is not None:
+            item["priority"] = priority
+        payload = await self._call(
+            "create_tasks",
+            {"items": [item], "client_request_id": uuid.uuid4().hex},
+        )
+        results = payload.get("results", []) if isinstance(payload, dict) else []
+        if not results:
+            raise UpstreamError("Todo create_tasks returned no results")
+        return {"id": results[0]["id"]}
+
+    async def list_tasks(
+        self,
+        *,
+        project_id: str | None = None,
+        include_completed: bool = False,
+        limit: int = 100,
+        due_to: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List tasks, walking cursor pages until ``limit`` or the end.
+
+        Parameters
+        ----------
+        project_id : str or None, optional
+            Restrict to one project; ``None`` lists all projects.
+        include_completed : bool, optional
+            Also return completed tasks.
+        limit : int, optional
+            Maximum number of tasks to return.
+        due_to : str or None, optional
+            Only tasks due on or before this ``YYYY-MM-DD`` date.
+        """
+        args: dict[str, Any] = {
+            "timezone": self._timezone_name,
+            "include_completed": include_completed,
+        }
+        if project_id is not None:
+            args["project_id"] = project_id
+        if due_to is not None:
+            args["due_to"] = due_to
+        return await self._walk_pages("list_tasks", args, limit)
+
+    async def search_tasks(
+        self,
+        query: str,
+        *,
+        include_completed: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Search tasks across all projects by title or description text."""
+        args: dict[str, Any] = {
+            "query": query,
+            "timezone": self._timezone_name,
+            "include_completed": include_completed,
+        }
+        return await self._walk_pages("search_tasks", args, limit)
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        """Fetch one task, including its description."""
+        payload = await self._call(
+            "get_task", {"id": task_id, "timezone": self._timezone_name}
+        )
+        return _normalize_task(payload, include_description=True)
+
+    async def update_task(
+        self,
+        task_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        priority: int | None = None,
+    ) -> dict[str, Any]:
+        """Update a task's title, description, or priority.
+
+        Only provided fields change. Due dates are not updated here;
+        use :meth:`schedule_task`. Raises ``ValueError`` when no field
+        is provided.
+        """
+        update: dict[str, Any] = {"id": task_id}
+        if title is not None:
+            update["title"] = title
+        if description is not None:
+            update["description"] = description
+        if priority is not None:
+            if not 1 <= priority <= 4:
+                raise ValueError("priority must be between 1 (highest) and 4 (default)")
+            update["priority"] = priority
+        if len(update) == 1:
+            raise ValueError("update_task requires at least one field to change")
+        await self._call("update_tasks", {"updates": [update]})
+        return {"id": task_id}
+
+    async def schedule_task(self, task_id: str, due_date: str) -> dict[str, Any]:
+        """Set a task's due date from an ISO 8601 date or datetime."""
+        await self._call(
+            "schedule_tasks",
+            {"ids": [task_id], "due": parse_due_date(due_date, self._timezone_name)},
+        )
+        return {"id": task_id}
+
+    async def set_done(self, task_id: str, done: bool) -> dict[str, Any]:
+        """Mark a task completed, or reopen it when ``done`` is false."""
+        if done:
+            await self._call(
+                "complete_tasks", {"ids": [task_id], "timezone": self._timezone_name}
+            )
+        else:
+            await self._call("reopen_tasks", {"ids": [task_id]})
+        return {"id": task_id, "done": done}
+
+    async def add_comment(self, task_id: str, comment: str) -> dict[str, Any]:
+        """Add a comment to a task."""
+        await self._call("add_comment", {"task_id": task_id, "body": comment})
+        return {"id": task_id}
+
+    async def trash_task(self, task_id: str) -> dict[str, Any]:
+        """Move a task to the Trash (restorable in the todo app)."""
+        await self._call("trash_tasks", {"ids": [task_id]})
+        return {"id": task_id}
+
+    async def _walk_pages(
+        self, tool_name: str, args: dict[str, Any], limit: int
+    ) -> list[dict[str, Any]]:
+        """Call a paged listing tool, following ``next_cursor`` to ``limit``."""
+        tasks: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while len(tasks) < limit:
+            page_args = {**args, "limit": min(limit - len(tasks), self._MAX_PAGE_SIZE)}
+            if cursor is not None:
+                page_args["cursor"] = cursor
+            payload = await self._call(tool_name, page_args)
+            if not isinstance(payload, dict):
+                raise UpstreamError(f"Todo {tool_name} returned a non-object payload")
+            for raw_task in payload.get("tasks", []):
+                if isinstance(raw_task, dict):
+                    tasks.append(_normalize_task(raw_task))
+            cursor = payload.get("next_cursor")
+            if not cursor:
+                break
+        return tasks
+
+    async def _call(self, tool_name: str, args: dict[str, Any]) -> JsonResponse:
+        """Invoke one upstream tool, wrapping failures in ``UpstreamError``."""
+        try:
+            result = await self._toolset.direct_call_tool(tool_name, args)
+            return _mcp_json(result)
+        except UpstreamError:
+            raise
+        except Exception as exc:
+            raise UpstreamError(f"Todo {tool_name} failed: {exc}") from exc
+
+
+def parse_due_date(value: str, timezone_name: str) -> dict[str, Any]:
+    """Validate and normalize an ISO 8601 due date to a floating due payload.
+
+    Date-only values become ``{"date": ...}``. Datetimes become
+    ``{"date": ..., "time": "HH:MM", "tz": timezone_name}``: the
+    wall-clock time is preserved and pinned to the configured IANA
+    zone, so any numeric offset in the input is superseded by it.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a supported ISO 8601 date or datetime.
+    """
+    candidate = value.strip()
+    if _DATE_ONLY.fullmatch(candidate):
+        try:
+            date.fromisoformat(candidate)
+        except ValueError as exc:
+            raise ValueError(
+                "due_date must be an ISO 8601 date (YYYY-MM-DD) or datetime"
+            ) from exc
+        return {"date": candidate}
+    if _DATETIME.fullmatch(candidate):
+        try:
+            parsed = datetime.fromisoformat(
+                candidate.replace("Z", "+00:00").replace("z", "+00:00")
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "due_date must be an ISO 8601 date (YYYY-MM-DD) or datetime"
+            ) from exc
+        return {
+            "date": parsed.date().isoformat(),
+            "time": parsed.strftime("%H:%M"),
+            "tz": timezone_name,
+        }
+    raise ValueError("due_date must be an ISO 8601 date (YYYY-MM-DD) or datetime")
+
+
+def _untrusted_text(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the ``untrusted_text`` sub-object, or an empty dict."""
+    text = payload.get("untrusted_text")
+    return text if isinstance(text, dict) else {}
+
+
+def _due_date_string(due: Any) -> str | None:
+    """Extract the ``YYYY-MM-DD`` date from a floating due payload."""
+    if isinstance(due, dict):
+        return due.get("date")
+    if isinstance(due, str):
+        return due[:10]
+    return None
+
+
+def _normalize_task(
+    payload: Any, *, include_description: bool = False
+) -> dict[str, Any]:
+    """Flatten an upstream task payload into the dict ninmu formats."""
+    if not isinstance(payload, dict):
+        raise UpstreamError("Todo task payload is not an object")
+    text = _untrusted_text(payload)
+    normalized: dict[str, Any] = {
+        "id": payload.get("id"),
+        "title": text.get("title") or payload.get("title") or "(untitled)",
+        "project": text.get("project") or None,
+        "project_id": payload.get("project_id"),
+        "priority": payload.get("priority"),
+        "due": _due_date_string(payload.get("due")),
+        "completed": bool(payload.get("completed")),
+    }
+    if include_description:
+        normalized["description"] = payload.get("description")
+    return normalized
+
+
+def _mcp_json(result: Any) -> JsonResponse:
+    """Coerce an MCP tool result into a JSON response object.
+
+    FastMCP's MCP client returns typed results as a dict and catalog-style
+    results as a JSON string; older client versions may expose the same data
+    on ``CallToolResult`` attributes.
+    """
+    if isinstance(result, (dict, list)):
+        return result
+    if isinstance(result, str):
+        payload = json.loads(result)
+        if not isinstance(payload, (dict, list)):
+            raise TypeError("Todo MCP tool returned a non-JSON value")
+        return payload
+    for attribute in ("data", "structured_content"):
+        value = getattr(result, attribute, None)
+        if isinstance(value, (dict, list)):
+            return value
+    text = getattr(result, "text", None)
+    if isinstance(text, str):
+        return _mcp_json(text)
+    raise TypeError("Todo MCP tool returned an unexpected result shape")

@@ -1,6 +1,6 @@
-"""Focused client wrappers for the upstream APIs."""
+"""Focused client wrappers for the upstream services."""
 
-from ninmu.clients.notediscovery import NoteDiscoveryClient, UpstreamError
-from ninmu.clients.vikunja import VikunjaClient
+from ninmu.clients.notediscovery import NoteDiscoveryClient
+from ninmu.clients.todo import TodoClient, UpstreamError
 
-__all__ = ["NoteDiscoveryClient", "UpstreamError", "VikunjaClient"]
+__all__ = ["NoteDiscoveryClient", "TodoClient", "UpstreamError"]

@@ -2,11 +2,10 @@
 
 Terms used in Ninmu's code, tests, and documentation.
 
-## Bucket
+## Inbox
 
-A column of a Vikunja project's kanban view. Ninmu treats buckets as a task's
-**status** (todo → in progress → done), because Vikunja has no dedicated
-status field. Discovered with `bucket_list`, changed with `task_set_bucket`.
+A task created without a `project_id`. OpenTodo treats projectless tasks as
+the Inbox, so `task_create` omits the project when none is given.
 
 ## Terse response
 
@@ -21,8 +20,8 @@ to `LIST_DEFAULT_LIMIT` (20), hard-capped at `LIST_MAX_LIMIT` (100).
 
 ## Upstream
 
-One of the two services Ninmu wraps: Vikunja (tasks) or NoteDiscovery
-(notes). Ninmu talks to each via its REST API, never via its MCP endpoint.
+One of the two services Ninmu wraps: a todo app (tasks, via its MCP
+endpoint) or NoteDiscovery (notes, via its REST API).
 
 ## Frontmatter tags
 

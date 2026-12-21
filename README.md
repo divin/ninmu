@@ -1,24 +1,23 @@
 # Ninmu 任務
 
-**Ninmu (任務, *task*) is a self-hosted MCP server that exposes a focused tool set for [Vikunja](https://vikunja.io) tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.** It is built for local LLMs with small context windows: instead of the ~80 tools the upstreams' own MCP servers expose, Ninmu offers exactly **21 terse tools** whose responses are short, pre-summarized strings.
+**Ninmu (任務, *task*) is a self-hosted MCP server that exposes a focused tool set for [OpenTodo](https://github.com/gamosoft/opentodo) tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.** It is built for local LLMs with small context windows: instead of the 30 tools OpenTodo's MCP server exposes, Ninmu offers exactly **19 terse tools** whose responses are short, pre-summarized strings.
 
-Ninmu talks to both upstreams through their plain REST APIs — it does not proxy
-their MCP endpoints.
+Ninmu talks to the todo app through its MCP endpoint and to NoteDiscovery through its REST API.
+
+Task and project ids are UUID strings. A task created without a project lands in the Inbox. Priority is 1 (highest) to 4 (default), and `task_delete` moves a task to the Trash rather than deleting it outright.
 
 ## 🛠️ Tools
 
 | Tool | Purpose |
 |------|---------|
-| `project_list` | List Vikunja projects (id + title) |
-| `bucket_list` | List a project's kanban buckets (the valid "statuses") with ids |
-| `task_create` | Create a task in a project (title, optional description and due date) |
-| `task_list` | Find tasks (search text, bucket filter, done hidden by default) |
-| `task_get` | Fetch one task by id (title, description, due date, bucket, priority) |
+| `project_list` | List todo projects (id, name, open task count) |
+| `task_create` | Create a task (title, optional project, description, due date, priority) |
+| `task_list` | Find tasks (project filter, search text, done hidden by default) |
+| `task_get` | Fetch one task by id (title, description, due date, project, priority) |
 | `task_update` | Update a task's title, description, due date, or priority |
-| `task_set_bucket` | Change a task's status by moving it to a kanban bucket |
 | `task_set_done` | Mark a task done, or reopen it |
 | `task_comment` | Add a comment to a task |
-| `task_delete` | Permanently delete a task by id |
+| `task_delete` | Move a task to the Trash by id |
 | `task_search` | Search tasks across ALL projects by text (finds the project for you) |
 | `task_overview` | Overdue + due-today + due-within-N-days tasks across all projects |
 | `folder_list` | List note folders with note counts |
@@ -31,15 +30,13 @@ their MCP endpoints.
 | `note_move` | Move or rename a note |
 | `note_delete` | Permanently delete a note by path |
 
-Responses are terse ("Created task #123 \"Fix garage door\" in project 1."),
+Responses are terse ("Created task 6a8cd856-… \"Fix garage door\" in the Inbox."),
 list endpoints default to 20 items with a hard max of 100 and tell you when
 results were truncated.
 
 ## 🧠 Notes on behavior
 
-- **Status = kanban bucket.** Vikunja has no todo/in-progress/done status
-  field; `bucket_list` discovers a project's buckets and `task_set_bucket`
-  moves a task between them.
+- **Due dates are floating.** `due_date` accepts an ISO date or datetime; the wall-clock time is pinned to the `TIMEZONE` setting (default `Europe/Berlin`) and any offset in the input is superseded by it.
 - **`folder_list` derives folders from the note graph**, so empty folders do
   not appear (NoteDiscovery's REST API has no folder-list endpoint).
 - **Tags are YAML frontmatter.** `note_create` with tags prepends
@@ -83,11 +80,11 @@ just run      # run the server locally (uses .env)
 
 ## ⚙️ Configuration
 
-See `example.env` for every variable: `VIKUNJA_URL`/`VIKUNJA_TOKEN`
+See `example.env` for every variable: `TODO_MCP_URL`/`TODO_API_TOKEN`
 (required), `NOTEDISCOVERY_URL` (required) and `NOTEDISCOVERY_API_KEY`
 (optional — omit when NoteDiscovery runs without authentication), plus
-optional `NINMU_AUTH_TOKEN`, `LIST_DEFAULT_LIMIT`, `LIST_MAX_LIMIT`,
-`CORS_ORIGINS`.
+optional `TIMEZONE`, `NINMU_AUTH_TOKEN`, `LIST_DEFAULT_LIMIT`,
+`LIST_MAX_LIMIT`, `CORS_ORIGINS`.
 
 ## 📄 License
 
