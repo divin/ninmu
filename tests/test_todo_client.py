@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 from fastmcp import FastMCP
 
-from ninmu.clients.todo import TodoClient, UpstreamError, parse_due_date
+from ninmu.clients.todo import (
+    TodoClient,
+    UpstreamError,
+    parse_deadline,
+    parse_due_date,
+)
 
 PROJECT_ID = "a03127cb-7d7a-48a0-a033-e6a3cbdd2ba6"
 TASK_ID = "6a8cd856-011d-48e3-af1b-e6cdde680759"
@@ -98,6 +103,7 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                     "project_id": PROJECT_ID,
                     "priority": 2,
                     "due": {"date": "2026-12-24"},
+                    "deadline": "0001-01-01",
                     "completed": False,
                 }
             ]
@@ -110,6 +116,7 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                     "project_id": None,
                     "priority": 4,
                     "due": None,
+                    "deadline": "2026-12-23",
                     "completed": False,
                 }
             ]
@@ -162,6 +169,7 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                 "project_id": PROJECT_ID,
                 "priority": 2,
                 "due": {"date": "2026-12-24", "time": "09:30", "tz": "Europe/Berlin"},
+                "deadline": "0001-01-01",
                 "completed": False,
             }
         }
@@ -292,11 +300,23 @@ async def test_list_tasks_walks_cursor_until_limit() -> None:
     assert tasks[0]["title"] == "Fix garage door"
     assert tasks[0]["project"] == "Beats"
     assert tasks[0]["due"] == "2026-12-24"
+    assert tasks[0]["deadline"] is None  # 0001-01-01 sentinel is unset
     assert tasks[0]["completed"] is False
     assert tasks[1]["project"] is None
     assert tasks[1]["due"] is None
+    assert tasks[1]["deadline"] == "2026-12-23"
     assert calls["list_tasks"][0]["timezone"] == "Europe/Berlin"
     assert calls["list_tasks"][1]["cursor"] == "cursor-2"
+
+
+async def test_list_tasks_limit_none_walks_to_exhaustion() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    tasks = await client.list_tasks(limit=None)
+
+    assert [task["id"] for task in tasks] == [TASK_ID, "id-2"]
+    assert len(calls["list_tasks"]) == 2  # stopped at null next_cursor
 
 
 async def test_list_tasks_passes_project_and_due_to() -> None:
@@ -335,6 +355,7 @@ async def test_get_task_includes_description() -> None:
     assert task["title"] == "Fix garage door"
     assert task["description"] == "The left hinge is loose"
     assert task["due"] == "2026-12-24"
+    assert task["deadline"] is None  # 0001-01-01 sentinel is unset
     assert calls["get_task"] == [{"id": TASK_ID, "timezone": "Europe/Berlin"}]
 
 
@@ -462,6 +483,16 @@ def test_parse_due_date(value: str, expected: dict) -> None:
 def test_parse_due_date_rejects_bad_values(value: str) -> None:
     with pytest.raises(ValueError, match="due_date"):
         parse_due_date(value, "Europe/Berlin")
+
+
+def test_parse_due_date_rejects_unset_sentinel() -> None:
+    with pytest.raises(ValueError, match="due_date"):
+        parse_due_date("0001-01-01", "Europe/Berlin")
+
+
+def test_parse_deadline_rejects_unset_sentinel() -> None:
+    with pytest.raises(ValueError, match="deadline"):
+        parse_deadline("0001-01-01")
 
 
 async def test_upstream_tool_error_becomes_upstream_error() -> None:

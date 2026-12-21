@@ -56,12 +56,33 @@ def _validate_limit(limit: int, config: Config) -> int:
     return min(limit, config.list_max_limit)
 
 
+def _validate_offset(offset: int) -> int:
+    """Return ``offset`` unchanged, rejecting negative values."""
+    if offset < 0:
+        raise ToolError("offset must be a non-negative integer.")
+    return offset
+
+
+def _paginate(fetched: list[dict], offset: int, limit: int) -> tuple[list[dict], bool]:
+    """Slice one page out of ``fetched`` and report whether more remain."""
+    return fetched[offset : offset + limit], len(fetched) > offset + limit
+
+
+def _next_page_notice(has_more: bool, offset: int, limit: int) -> str:
+    """Point at the next page when one exists, else return empty."""
+    if has_more:
+        return f"\n(more available — pass offset={offset + limit} to see the next page)"
+    return ""
+
+
 def _format_task_line(task: dict) -> str:
     """Format one task as a terse list line shared by all task list views."""
     line = f"- {task['id']} {task.get('title', '(untitled)')}"
     line += f" (project {task.get('project') or 'Inbox'})"
     if task.get("due"):
         line += f" due {task['due']}"
+    if task.get("deadline"):
+        line += f" deadline {task['deadline']}"
     priority = task.get("priority")
     if priority:
         line += f" [{_PRIORITY_NAMES.get(priority, f'p{priority}')}]"
@@ -231,7 +252,8 @@ def build_server(
         name="task_list",
         description=(
             "List tasks. Optional: project_id (omit for all projects), "
-            "search text, include_done (default hides done tasks), limit. "
+            "search text, include_done (default hides done tasks), limit, "
+            "offset (start at this result, for paging past one page). "
             "With search, results come from a text search and are "
             "filtered by project_id when given."
         ),
@@ -241,31 +263,42 @@ def build_server(
         search: str | None = None,
         include_done: bool = False,
         limit: int | None = None,
+        offset: int = 0,
     ) -> str:
         limit = _validate_limit(
             limit if limit is not None else config.list_default_limit, config
         )
-        if search:
-            tasks = await _guard(
-                todo.search_tasks(search, include_completed=include_done, limit=limit)
+        offset = _validate_offset(offset)
+        if search and project_id is not None:
+            # Filter before paging, so offset counts filtered results:
+            # fetch every match, then slice.
+            fetched = await _guard(
+                todo.search_tasks(search, include_completed=include_done, limit=None)
             )
-            if project_id is not None:
-                tasks = [t for t in tasks if t.get("project_id") == project_id]
-        else:
-            tasks = await _guard(
-                todo.list_tasks(
-                    project_id=project_id, include_completed=include_done, limit=limit
+            fetched = [t for t in fetched if t.get("project_id") == project_id]
+        elif search:
+            fetched = await _guard(
+                todo.search_tasks(
+                    search,
+                    include_completed=include_done,
+                    limit=offset + limit + 1,  # one probe row: is there a next page?
                 )
             )
+        else:
+            fetched = await _guard(
+                todo.list_tasks(
+                    project_id=project_id,
+                    include_completed=include_done,
+                    limit=offset + limit + 1,
+                )
+            )
+        tasks, has_more = _paginate(fetched, offset, limit)
         if not tasks:
             return "No matching tasks."
         lines = [_format_task_line(t) for t in tasks]
-        notice = (
-            "\n(limit reached — refine with search, or pass a larger limit)"
-            if len(tasks) >= limit
-            else ""
+        return (
+            "Tasks:\n" + "\n".join(lines) + _next_page_notice(has_more, offset, limit)
         )
-        return "Tasks:\n" + "\n".join(lines) + notice
 
     @mcp.tool(
         name="task_comment",
@@ -280,57 +313,74 @@ def build_server(
         description=(
             "Search tasks across ALL projects by text (title/description). "
             "Use when you know what the task says but not which project holds it. "
-            "Optional: include_done, limit."
+            "Optional: include_done, limit, offset (for paging past one page)."
         ),
     )
     async def task_search(
-        query: str, include_done: bool = False, limit: int | None = None
+        query: str,
+        include_done: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> str:
         limit = _validate_limit(
             limit if limit is not None else config.list_default_limit, config
         )
-        tasks = await _guard(
-            todo.search_tasks(query, include_completed=include_done, limit=limit)
+        offset = _validate_offset(offset)
+        fetched = await _guard(
+            todo.search_tasks(
+                query,
+                include_completed=include_done,
+                limit=offset + limit + 1,  # one probe row: is there a next page?
+            )
         )
+        tasks, has_more = _paginate(fetched, offset, limit)
         if not tasks:
             return f'No tasks matching "{query}".'
         lines = [_format_task_line(t) for t in tasks]
-        notice = (
-            "\n(limit reached — refine the query, or pass a larger limit)"
-            if len(tasks) >= limit
-            else ""
+        return (
+            f'Tasks matching "{query}":\n'
+            + "\n".join(lines)
+            + _next_page_notice(has_more, offset, limit)
         )
-        return f'Tasks matching "{query}":\n' + "\n".join(lines) + notice
 
     @mcp.tool(
         name="task_overview",
         description=(
-            "Show open tasks that are overdue, due today, or due within the "
-            "next days (default 7) across ALL projects."
+            "Show open tasks that are overdue, due today, or due / due by "
+            "deadline within the next days (default 7) across ALL projects. "
+            "A task is bucketed by the earliest of its due date and deadline."
         ),
     )
     async def task_overview(days: int = 7) -> str:
         if not 1 <= days <= 30:
             raise ToolError("days must be between 1 and 30.")
         today = _today_in_timezone(config.timezone_name)
-        due_to = (today + timedelta(days=days)).isoformat()
-        tasks = await _guard(
-            todo.list_tasks(include_completed=False, limit=100, due_to=due_to)
-        )
+        # No due_to: upstream filters by due date only, which would hide
+        # deadline-only tasks. Fetch every open task and bucket locally.
+        tasks = await _guard(todo.list_tasks(include_completed=False, limit=None))
+        horizon = today + timedelta(days=days)
         if not tasks:
-            return f"No overdue tasks and nothing due in the next {days} days."
+            return (
+                f"No overdue tasks and nothing due or due by deadline "
+                f"in the next {days} days."
+            )
 
         buckets: dict[str, list[str]] = {"overdue": [], "today": [], "upcoming": []}
         for t in tasks:
-            try:
-                due = date.fromisoformat(t["due"])
-            except (KeyError, TypeError, ValueError):
+            relevant_dates: list[date] = []
+            for key in ("due", "deadline"):
+                try:
+                    relevant_dates.append(date.fromisoformat(t[key]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+            if not relevant_dates:
                 continue
-            if due < today:
+            earliest = min(relevant_dates)
+            if earliest < today:
                 buckets["overdue"].append(_format_task_line(t))
-            elif due == today:
+            elif earliest == today:
                 buckets["today"].append(_format_task_line(t))
-            else:
+            elif earliest <= horizon:
                 buckets["upcoming"].append(_format_task_line(t))
 
         sections = [
@@ -348,7 +398,7 @@ def build_server(
 
     @mcp.tool(
         name="task_get",
-        description="Fetch one task by id: title, description, due date, project, priority, done.",
+        description="Fetch one task by id: title, description, due date, deadline, project, priority, done.",
     )
     async def task_get(task_id: str) -> str:
         task = await _guard(todo.get_task(task_id))

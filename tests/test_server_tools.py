@@ -63,6 +63,7 @@ class FakeTodo:
                 "project_id": PROJECT_ID,
                 "priority": 2,
                 "due": "2026-12-24",
+                "deadline": "2026-12-22",
                 "completed": False,
             },
             {
@@ -315,8 +316,8 @@ async def test_task_list_terse_output(client: Client) -> None:
     result = await client.call_tool("task_list", {})
     assert result.data.startswith("Tasks:\n")
     assert (
-        f"- {TASK_ID} Fix garage door (project Beats) due 2026-12-24 [high]"
-        in result.data
+        f"- {TASK_ID} Fix garage door (project Beats) due 2026-12-24 "
+        "deadline 2026-12-22 [high]" in result.data
     )
     assert "- id-2 Buy milk (project Inbox) [default]" in result.data
     assert "Bucket" not in result.data
@@ -329,7 +330,8 @@ async def test_task_list_search_routes_to_search_and_filters_by_project(
     result = await client.call_tool(
         "task_list", {"search": "milk", "project_id": PROJECT_ID}
     )
-    assert todo.calls == [("search_tasks", "milk", False, 20)]
+    # Project-filtered search fetches unbounded, then filters, then pages.
+    assert todo.calls == [("search_tasks", "milk", False, None)]
     # Only the project-matching task survives the client-side filter.
     assert f"- {TASK_ID} Fix garage door" in result.data
     assert "Buy milk" not in result.data
@@ -337,7 +339,22 @@ async def test_task_list_search_routes_to_search_and_filters_by_project(
 
 async def test_task_list_caps_limit(client: Client, todo: FakeTodo) -> None:
     await client.call_tool("task_list", {"limit": 500})
-    assert todo.calls[0][3] == 100
+    # Page size clamps to 100; one extra probe row detects a next page.
+    assert todo.calls[0][3] == 101
+
+
+async def test_task_list_offset_pages_into_results(
+    client: Client, todo: FakeTodo
+) -> None:
+    result = await client.call_tool("task_list", {"limit": 1, "offset": 1})
+    assert "Buy milk" in result.data
+    assert "Fix garage door" not in result.data
+    assert todo.calls[0][3] == 3  # offset + limit + probe
+
+
+async def test_task_list_rejects_negative_offset(client: Client) -> None:
+    with pytest.raises(Exception, match="offset"):
+        await client.call_tool("task_list", {"offset": -1})
 
 
 async def test_task_list_empty(client: Client, todo: FakeTodo) -> None:
@@ -445,7 +462,7 @@ async def test_task_search_formats_and_caps(client: Client, todo: FakeTodo) -> N
     result = await client.call_tool("task_search", {"query": "garage", "limit": 500})
     assert result.data.startswith('Tasks matching "garage":\n')
     assert f"- {TASK_ID} Fix garage door (project Beats) [high]" in result.data
-    assert todo.calls == [("search_tasks", "garage", False, 100)]
+    assert todo.calls == [("search_tasks", "garage", False, 101)]
 
 
 async def test_task_search_empty(client: Client) -> None:
@@ -472,58 +489,57 @@ async def test_task_search_empty(client: Client) -> None:
         assert result.data == 'No tasks matching "zzz".'
 
 
-async def test_task_overview_groups_by_due_date(client: Client, todo: FakeTodo) -> None:
+async def test_task_overview_groups_by_earliest_of_due_and_deadline(
+    client: Client, todo: FakeTodo
+) -> None:
     today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+
+    def make_task(task_id: str, title: str, due=None, deadline=None):
+        return {
+            "id": task_id,
+            "title": title,
+            "project": None,
+            "project_id": None,
+            "priority": 2,
+            "due": due,
+            "deadline": deadline,
+            "completed": False,
+        }
 
     async def overview_list_tasks(**kwargs):
         assert kwargs["include_completed"] is False
-        assert kwargs["limit"] == 100
-        assert kwargs["due_to"] == (today + timedelta(days=7)).isoformat()
+        assert kwargs["limit"] is None  # walk all open tasks, no due_to
+        assert "due_to" not in kwargs
         return [
-            {
-                "id": "overdue",
-                "title": "Late",
-                "project": None,
-                "project_id": None,
-                "priority": 2,
-                "due": (today - timedelta(days=1)).isoformat(),
-                "completed": False,
-            },
-            {
-                "id": "today-id",
-                "title": "Now",
-                "project": None,
-                "project_id": None,
-                "priority": 2,
-                "due": today.isoformat(),
-                "completed": False,
-            },
-            {
-                "id": "soon",
-                "title": "Soon",
-                "project": None,
-                "project_id": None,
-                "priority": 2,
-                "due": (today + timedelta(days=3)).isoformat(),
-                "completed": False,
-            },
-            {
-                "id": "unscheduled",
-                "title": "Someday",
-                "project": None,
-                "project_id": None,
-                "priority": 2,
-                "due": None,
-                "completed": False,
-            },
+            # Deadline-only overdue task: the bug this fix addresses.
+            make_task(
+                "overdue", "Late", deadline=(today - timedelta(days=1)).isoformat()
+            ),
+            # Due-only, due today.
+            make_task("today-id", "Now", due=today.isoformat()),
+            # Deadline only, within window.
+            make_task("soon", "Soon", deadline=(today + timedelta(days=3)).isoformat()),
+            # Both dates: earliest (deadline) wins -> overdue, not upcoming.
+            make_task(
+                "both",
+                "Both",
+                due=(today + timedelta(days=5)).isoformat(),
+                deadline=(today - timedelta(days=2)).isoformat(),
+            ),
+            # Neither date: skipped.
+            make_task("unscheduled", "Someday"),
+            # Beyond the window on both dates: skipped.
+            make_task("far", "Far", due=(today + timedelta(days=20)).isoformat()),
         ]
 
     todo.list_tasks = overview_list_tasks  # type: ignore[method-assign]
     result = await client.call_tool("task_overview", {})
     assert "Overdue:\n- overdue Late" in result.data
+    assert "- both Both" in result.data
     assert "Due today:\n- today-id Now" in result.data
     assert "Due within 7 days:\n- soon Soon" in result.data
     assert "Someday" not in result.data
+    assert "Far" not in result.data
 
 
 async def test_task_overview_all_clear(client: Client, todo: FakeTodo) -> None:
@@ -532,7 +548,10 @@ async def test_task_overview_all_clear(client: Client, todo: FakeTodo) -> None:
 
     todo.list_tasks = no_tasks  # type: ignore[method-assign]
     result = await client.call_tool("task_overview", {})
-    assert result.data == "No overdue tasks and nothing due in the next 7 days."
+    assert (
+        result.data
+        == "No overdue tasks and nothing due or due by deadline in the next 7 days."
+    )
 
 
 async def test_task_overview_rejects_huge_window(client: Client) -> None:

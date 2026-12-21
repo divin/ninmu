@@ -167,7 +167,7 @@ class TodoClient:
         *,
         project_id: str | None = None,
         include_completed: bool = False,
-        limit: int = 100,
+        limit: int | None = 100,
         due_to: str | None = None,
     ) -> list[dict[str, Any]]:
         """List tasks, walking cursor pages until ``limit`` or the end.
@@ -178,8 +178,9 @@ class TodoClient:
             Restrict to one project; ``None`` lists all projects.
         include_completed : bool, optional
             Also return completed tasks.
-        limit : int, optional
-            Maximum number of tasks to return.
+        limit : int or None, optional
+            Maximum number of tasks to return. ``None`` walks every
+            cursor page until the upstream list is exhausted.
         due_to : str or None, optional
             Only tasks due on or before this ``YYYY-MM-DD`` date.
         """
@@ -198,9 +199,13 @@ class TodoClient:
         query: str,
         *,
         include_completed: bool = False,
-        limit: int = 100,
+        limit: int | None = 100,
     ) -> list[dict[str, Any]]:
-        """Search tasks across all projects by title or description text."""
+        """Search tasks across all projects by title or description text.
+
+        ``limit=None`` walks every cursor page until the search is
+        exhausted, mirroring :meth:`list_tasks`.
+        """
         args: dict[str, Any] = {
             "query": query,
             "timezone": self._timezone_name,
@@ -286,13 +291,22 @@ class TodoClient:
         return {"id": task_id}
 
     async def _walk_pages(
-        self, tool_name: str, args: dict[str, Any], limit: int
+        self, tool_name: str, args: dict[str, Any], limit: int | None
     ) -> list[dict[str, Any]]:
-        """Call a paged listing tool, following ``next_cursor`` to ``limit``."""
+        """Call a paged listing tool, following ``next_cursor`` to ``limit``.
+
+        ``limit=None`` walks until ``next_cursor`` is null, returning
+        every result the upstream has.
+        """
         tasks: list[dict[str, Any]] = []
         cursor: str | None = None
-        while len(tasks) < limit:
-            page_args = {**args, "limit": min(limit - len(tasks), self._MAX_PAGE_SIZE)}
+        while limit is None or len(tasks) < limit:
+            page_limit = (
+                self._MAX_PAGE_SIZE
+                if limit is None
+                else min(limit - len(tasks), self._MAX_PAGE_SIZE)
+            )
+            page_args = {**args, "limit": page_limit}
             if cursor is not None:
                 page_args["cursor"] = cursor
             payload = await self._call(tool_name, page_args)
@@ -330,6 +344,8 @@ def parse_deadline(value: str) -> str:
         date.fromisoformat(candidate)
     except ValueError as exc:
         raise ValueError("deadline must be an ISO 8601 date (YYYY-MM-DD)") from exc
+    if candidate == _UNSET_DATE:
+        raise ValueError("deadline must be an ISO 8601 date (YYYY-MM-DD)")
     return candidate
 
 
@@ -347,6 +363,8 @@ def parse_due_date(value: str, timezone_name: str) -> dict[str, Any]:
         If ``value`` is not a supported ISO 8601 date or datetime.
     """
     candidate = value.strip()
+    if candidate == _UNSET_DATE:
+        raise ValueError("due_date must be an ISO 8601 date (YYYY-MM-DD) or datetime")
     if _DATE_ONLY.fullmatch(candidate):
         try:
             date.fromisoformat(candidate)
@@ -378,13 +396,27 @@ def _untrusted_text(payload: dict[str, Any]) -> dict[str, Any]:
     return text if isinstance(text, dict) else {}
 
 
+# Upstream zero-date sentinel for an unset date; treat as absent.
+_UNSET_DATE = "0001-01-01"
+
+
 def _due_date_string(due: Any) -> str | None:
     """Extract the ``YYYY-MM-DD`` date from a floating due payload."""
     if isinstance(due, dict):
-        return due.get("date")
-    if isinstance(due, str):
-        return due[:10]
-    return None
+        value = due.get("date")
+    elif isinstance(due, str):
+        value = due[:10]
+    else:
+        return None
+    return None if value == _UNSET_DATE else value
+
+
+def _deadline_string(deadline: Any) -> str | None:
+    """Return a deadline ``YYYY-MM-DD`` string, or ``None`` when unset."""
+    if not isinstance(deadline, str) or not deadline:
+        return None
+    value = deadline[:10]
+    return None if value == _UNSET_DATE else value
 
 
 def _normalize_task(
@@ -401,7 +433,7 @@ def _normalize_task(
         "project_id": payload.get("project_id"),
         "priority": payload.get("priority"),
         "due": _due_date_string(payload.get("due")),
-        "deadline": payload.get("deadline"),
+        "deadline": _deadline_string(payload.get("deadline")),
         "completed": bool(payload.get("completed")),
     }
     if include_description:
