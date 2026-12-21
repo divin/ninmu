@@ -213,6 +213,10 @@ class TodoClient:
         payload = await self._call(
             "get_task", {"id": task_id, "timezone": self._timezone_name}
         )
+        # get_task nests the task under "task" (unlike list/search, which
+        # return flat task objects).
+        if isinstance(payload, dict) and isinstance(payload.get("task"), dict):
+            payload = payload["task"]
         return _normalize_task(payload, include_description=True)
 
     async def update_task(
@@ -222,12 +226,15 @@ class TodoClient:
         title: str | None = None,
         description: str | None = None,
         priority: int | None = None,
+        deadline: str | None = None,
     ) -> dict[str, Any]:
-        """Update a task's title, description, or priority.
+        """Update a task's title, description, priority, or deadline.
 
         Only provided fields change. Due dates are not updated here;
-        use :meth:`schedule_task`. Raises ``ValueError`` when no field
-        is provided.
+        use :meth:`schedule_task`. The ``deadline`` is a date-only
+        must-be-done-by date, distinct from the do-on due date.
+        Raises ``ValueError`` when no field is provided or the
+        deadline is not a valid ``YYYY-MM-DD`` date.
         """
         update: dict[str, Any] = {"id": task_id}
         if title is not None:
@@ -238,10 +245,17 @@ class TodoClient:
             if not 1 <= priority <= 4:
                 raise ValueError("priority must be between 1 (highest) and 4 (default)")
             update["priority"] = priority
+        if deadline is not None:
+            update["deadline"] = parse_deadline(deadline)
         if len(update) == 1:
             raise ValueError("update_task requires at least one field to change")
         await self._call("update_tasks", {"updates": [update]})
         return {"id": task_id}
+
+    async def move_task(self, task_id: str, project_id: str | None) -> dict[str, Any]:
+        """Move a task to another project, or to the Inbox when ``None``."""
+        await self._call("move_tasks", {"ids": [task_id], "project_id": project_id})
+        return {"id": task_id, "project_id": project_id}
 
     async def schedule_task(self, task_id: str, due_date: str) -> dict[str, Any]:
         """Set a task's due date from an ISO 8601 date or datetime."""
@@ -301,6 +315,22 @@ class TodoClient:
             raise
         except Exception as exc:
             raise UpstreamError(f"Todo {tool_name} failed: {exc}") from exc
+
+
+def parse_deadline(value: str) -> str:
+    """Validate a date-only ``YYYY-MM-DD`` deadline, returning it unchanged.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a valid calendar date.
+    """
+    candidate = value.strip()
+    try:
+        date.fromisoformat(candidate)
+    except ValueError as exc:
+        raise ValueError("deadline must be an ISO 8601 date (YYYY-MM-DD)") from exc
+    return candidate
 
 
 def parse_due_date(value: str, timezone_name: str) -> dict[str, Any]:
@@ -374,7 +404,9 @@ def _normalize_task(
         "completed": bool(payload.get("completed")),
     }
     if include_description:
-        normalized["description"] = payload.get("description")
+        normalized["description"] = text.get("description") or payload.get(
+            "description"
+        )
     return normalized
 
 

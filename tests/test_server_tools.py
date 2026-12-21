@@ -113,10 +113,16 @@ class FakeTodo:
         }
 
     async def update_task(
-        self, task_id, *, title=None, description=None, priority=None
+        self, task_id, *, title=None, description=None, priority=None, deadline=None
     ):
-        self.calls.append(("update_task", task_id, title, description, priority))
+        self.calls.append(
+            ("update_task", task_id, title, description, priority, deadline)
+        )
         return {"id": task_id}
+
+    async def move_task(self, task_id, project_id):
+        self.calls.append(("move_task", task_id, project_id))
+        return {"id": task_id, "project_id": project_id}
 
     async def schedule_task(self, task_id, due_date):
         self.calls.append(("schedule_task", task_id, due_date))
@@ -367,10 +373,39 @@ async def test_task_update_only_provided_fields(client: Client, todo: FakeTodo) 
         {"task_id": TASK_ID, "title": "Renamed", "due_date": "2026-05-01"},
     )
     assert todo.calls == [
-        ("update_task", TASK_ID, "Renamed", None, None),
+        ("update_task", TASK_ID, "Renamed", None, None, None),
         ("schedule_task", TASK_ID, "2026-05-01"),
     ]
     assert result.data == f"Task {TASK_ID} updated (title, due_date)."
+
+
+async def test_task_update_with_deadline(client: Client, todo: FakeTodo) -> None:
+    result = await client.call_tool(
+        "task_update", {"task_id": TASK_ID, "deadline": "2026-12-22"}
+    )
+    assert todo.calls == [("update_task", TASK_ID, None, None, None, "2026-12-22")]
+    assert result.data == f"Task {TASK_ID} updated (deadline)."
+
+
+async def test_task_update_rejects_bad_deadline(client: Client) -> None:
+    with pytest.raises(Exception, match="deadline"):
+        await client.call_tool(
+            "task_update", {"task_id": TASK_ID, "deadline": "2026-12-22T10:00:00"}
+        )
+
+
+async def test_task_move_to_project_and_inbox(client: Client, todo: FakeTodo) -> None:
+    moved = await client.call_tool(
+        "task_move", {"task_id": TASK_ID, "project_id": PROJECT_ID}
+    )
+    assert moved.data == f"Task {TASK_ID} moved to Beats."
+    inbox = await client.call_tool("task_move", {"task_id": TASK_ID})
+    assert inbox.data == f"Task {TASK_ID} moved to the Inbox."
+    assert todo.calls == [
+        ("list_projects",),
+        ("move_task", TASK_ID, PROJECT_ID),
+        ("move_task", TASK_ID, None),
+    ]
 
 
 async def test_task_update_rejects_bad_due_date(client: Client) -> None:

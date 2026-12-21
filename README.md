@@ -1,6 +1,6 @@
 # Ninmu 任務
 
-**Ninmu (任務, *task*) is a self-hosted MCP server that exposes a focused tool set for [OpenTodo](https://github.com/gamosoft/opentodo) tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.** It is built for local LLMs with small context windows: instead of the 30 tools OpenTodo's MCP server exposes, Ninmu offers exactly **19 terse tools** whose responses are short, pre-summarized strings.
+**Ninmu (任務, *task*) is a self-hosted MCP server that exposes a focused tool set for [OpenTodo](https://github.com/gamosoft/opentodo) tasks and [NoteDiscovery](https://github.com/gamosoft/NoteDiscovery) notes.** It is built for local LLMs with small context windows: instead of the 30 tools OpenTodo's MCP server exposes, Ninmu offers exactly **20 terse tools** whose responses are short, pre-summarized strings.
 
 Ninmu talks to the todo app through its MCP endpoint and to NoteDiscovery through its REST API.
 
@@ -14,7 +14,8 @@ Task and project ids are UUID strings. A task created without a project lands in
 | `task_create` | Create a task (title, optional project, description, due date, priority) |
 | `task_list` | Find tasks (project filter, search text, done hidden by default) |
 | `task_get` | Fetch one task by id (title, description, due date, project, priority) |
-| `task_update` | Update a task's title, description, due date, or priority |
+| `task_update` | Update a task's title, description, due date, deadline, or priority |
+| `task_move` | Move a task to another project, or to the Inbox |
 | `task_set_done` | Mark a task done, or reopen it |
 | `task_comment` | Add a comment to a task |
 | `task_delete` | Move a task to the Trash by id |

@@ -87,6 +87,19 @@ def _validate_due_date(due_date: str | None) -> str | None:
     return due_date
 
 
+def _validate_deadline(deadline: str | None) -> str | None:
+    """Validate a date-only ``YYYY-MM-DD`` deadline, returning it unchanged."""
+    if deadline is None:
+        return None
+    try:
+        date.fromisoformat(deadline)
+    except ValueError as e:
+        raise ToolError(
+            f"Invalid deadline: {deadline!r}. Use a date only, e.g. 2026-04-01."
+        ) from e
+    return deadline
+
+
 def _today_in_timezone(timezone_name: str) -> date:
     """Return today's date as seen in the configured IANA timezone."""
     from zoneinfo import ZoneInfo
@@ -358,7 +371,8 @@ def build_server(
         description=(
             "Update a task. Only provided fields change. "
             "priority: 1 highest, 4 default. "
-            "due_date: ISO date, e.g. 2026-04-01."
+            "due_date: ISO date, e.g. 2026-04-01 (do-on date). "
+            "deadline: YYYY-MM-DD must-be-done-by date, separate from due_date."
         ),
     )
     async def task_update(
@@ -367,18 +381,26 @@ def build_server(
         description: str | None = None,
         due_date: str | None = None,
         priority: int | None = None,
+        deadline: str | None = None,
     ) -> str:
         due = _validate_due_date(due_date)
+        deadline = _validate_deadline(deadline)
         if priority is not None and not 1 <= priority <= 4:
             raise ToolError("priority must be between 1 (highest) and 4 (default).")
         changed: list[str] = []
-        if title is not None or description is not None or priority is not None:
+        if (
+            title is not None
+            or description is not None
+            or priority is not None
+            or deadline is not None
+        ):
             try:
                 await todo.update_task(
                     task_id,
                     title=title,
                     description=description,
                     priority=priority,
+                    deadline=deadline,
                 )
             except ValueError as e:
                 raise ToolError(str(e)) from e
@@ -388,6 +410,7 @@ def build_server(
                     ("title", title),
                     ("description", description),
                     ("priority", priority),
+                    ("deadline", deadline),
                 )
                 if value is not None
             )
@@ -397,6 +420,24 @@ def build_server(
         if not changed:
             raise ToolError("task_update requires at least one field to change.")
         return f"Task {task_id} updated ({', '.join(changed)})."
+
+    @mcp.tool(
+        name="task_move",
+        description=(
+            "Move a task to another project by id, or omit project_id "
+            "to move it to the Inbox. Call project_list first to resolve "
+            "a project id."
+        ),
+    )
+    async def task_move(task_id: str, project_id: str | None = None) -> str:
+        if project_id is not None:
+            projects = await _guard(todo.list_projects())
+            names = {p["id"]: p["name"] for p in projects}
+            label = names.get(project_id, project_id)
+        else:
+            label = "the Inbox"
+        await _guard(todo.move_task(task_id, project_id))
+        return f"Task {task_id} moved to {label}."
 
     @mcp.tool(
         name="task_set_done",

@@ -152,19 +152,31 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
     async def get_task(id: str, timezone: str | None = None) -> dict[str, object]:
         _record("get_task", {"id": id, "timezone": timezone})
         return {
-            "id": TASK_ID,
-            "untrusted_text": {"title": "Fix garage door", "project": "Beats"},
-            "project_id": PROJECT_ID,
-            "priority": 2,
-            "due": {"date": "2026-12-24", "time": "09:30", "tz": "Europe/Berlin"},
-            "completed": False,
-            "description": "The left hinge is loose",
+            "task": {
+                "id": TASK_ID,
+                "untrusted_text": {
+                    "title": "Fix garage door",
+                    "project": "Beats",
+                    "description": "The left hinge is loose",
+                },
+                "project_id": PROJECT_ID,
+                "priority": 2,
+                "due": {"date": "2026-12-24", "time": "09:30", "tz": "Europe/Berlin"},
+                "completed": False,
+            }
         }
 
     @fake.tool
     async def update_tasks(updates: list[dict[str, object]]) -> dict[str, object]:
         _record("update_tasks", {"updates": updates})
         return {"results": [{"id": TASK_ID, "status": "updated"}]}
+
+    @fake.tool
+    async def move_tasks(
+        ids: list[str], project_id: str | None = None
+    ) -> dict[str, object]:
+        _record("move_tasks", {"ids": ids, "project_id": project_id})
+        return {"results": [{"id": ids[0], "status": "moved"}]}
 
     @fake.tool
     async def schedule_tasks(
@@ -334,6 +346,38 @@ async def test_update_task_sends_only_provided_fields() -> None:
 
     assert calls["update_tasks"] == [
         {"updates": [{"id": TASK_ID, "title": "Renamed", "priority": 1}]}
+    ]
+
+
+async def test_update_task_sends_deadline() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    await client.update_task(TASK_ID, deadline="2026-12-22")
+
+    assert calls["update_tasks"] == [
+        {"updates": [{"id": TASK_ID, "deadline": "2026-12-22"}]}
+    ]
+
+
+async def test_update_task_rejects_bad_deadline() -> None:
+    client = _client()
+    with pytest.raises(ValueError, match="deadline"):
+        await client.update_task(TASK_ID, deadline="2026-13-01")
+    with pytest.raises(ValueError, match="deadline"):
+        await client.update_task(TASK_ID, deadline="2026-12-22T10:00:00")
+
+
+async def test_move_task_calls_move_tasks() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    await client.move_task(TASK_ID, PROJECT_ID)
+    await client.move_task(TASK_ID, None)
+
+    assert calls["move_tasks"] == [
+        {"ids": [TASK_ID], "project_id": PROJECT_ID},
+        {"ids": [TASK_ID], "project_id": None},
     ]
 
 
