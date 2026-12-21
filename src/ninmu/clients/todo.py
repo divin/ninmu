@@ -401,6 +401,7 @@ def _normalize_task(
         "project_id": payload.get("project_id"),
         "priority": payload.get("priority"),
         "due": _due_date_string(payload.get("due")),
+        "deadline": payload.get("deadline"),
         "completed": bool(payload.get("completed")),
     }
     if include_description:

@@ -108,6 +108,7 @@ class FakeTodo:
             "project_id": PROJECT_ID,
             "priority": 2,
             "due": "2026-12-24",
+            "deadline": "2026-12-22",
             "completed": False,
             "description": "The left hinge is loose",
         }
@@ -361,6 +362,7 @@ async def test_task_get_summary(client: Client) -> None:
     result = await client.call_tool("task_get", {"task_id": TASK_ID})
     assert result.data.startswith(f"Task {TASK_ID}: Fix garage door")
     assert "Due: 2026-12-24" in result.data
+    assert "Deadline: 2026-12-22" in result.data
     assert "Project: Beats" in result.data
     assert "Priority: high" in result.data
     assert "Bucket" not in result.data

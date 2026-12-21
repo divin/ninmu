@@ -357,6 +357,8 @@ def build_server(
             lines.append("Status: done")
         if task.get("due"):
             lines.append(f"Due: {task['due']}")
+        if task.get("deadline"):
+            lines.append(f"Deadline: {task['deadline']}")
         lines.append(f"Project: {task.get('project') or 'Inbox'}")
         priority = task.get("priority")
         if priority:
