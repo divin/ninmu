@@ -1,6 +1,6 @@
 [project]
 name = "ninmu"
-version = "1.5.2"
+version = "1.6.0"
 description = "Self-hosted MCP server exposing a focused tool set for todo tasks and NoteDiscovery notes"
 readme = "README.md"
 authors = [
