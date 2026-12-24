@@ -126,6 +126,10 @@ class FakeTodo:
         self.calls.append(("move_task", task_id, project_id))
         return {"id": task_id, "project_id": project_id}
 
+    async def move_tasks(self, task_ids, project_id):
+        self.calls.append(("move_tasks", list(task_ids), project_id))
+        return {"ids": list(task_ids), "project_id": project_id}
+
     async def schedule_task(self, task_id, due_date):
         self.calls.append(("schedule_task", task_id, due_date))
         return {"id": task_id}
@@ -425,6 +429,30 @@ async def test_task_move_to_project_and_inbox(client: Client, todo: FakeTodo) ->
         ("move_task", TASK_ID, PROJECT_ID),
         ("move_task", TASK_ID, None),
     ]
+
+
+async def test_task_move_batch(client: Client, todo: FakeTodo) -> None:
+    result = await client.call_tool(
+        "task_move", {"task_ids": [TASK_ID, "second-id"], "project_id": PROJECT_ID}
+    )
+    assert result.data == f"Tasks {TASK_ID}, second-id moved to Beats."
+    assert todo.calls == [
+        ("list_projects",),
+        ("move_tasks", [TASK_ID, "second-id"], PROJECT_ID),
+    ]
+
+
+async def test_task_move_requires_exactly_one_id_form(
+    client: Client, todo: FakeTodo
+) -> None:
+    with pytest.raises(Exception):  # noqa: B017 - FastMCP wraps ToolError
+        await client.call_tool("task_move", {"project_id": PROJECT_ID})
+    with pytest.raises(Exception):  # noqa: B017
+        await client.call_tool(
+            "task_move",
+            {"task_id": TASK_ID, "task_ids": [TASK_ID], "project_id": PROJECT_ID},
+        )
+    assert todo.calls == []
 
 
 async def test_task_update_rejects_bad_due_date(client: Client) -> None:

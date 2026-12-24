@@ -476,20 +476,34 @@ def build_server(
     @mcp.tool(
         name="task_move",
         description=(
-            "Move a task to another project by id, or omit project_id "
-            "to move it to the Inbox. Call project_list first to resolve "
+            "Move one or more tasks to another project by id, or omit "
+            "project_id to move them to the Inbox. Pass either task_id "
+            "or task_ids (up to 50). Call project_list first to resolve "
             "a project id."
         ),
     )
-    async def task_move(task_id: str, project_id: str | None = None) -> str:
+    async def task_move(
+        task_id: str | None = None,
+        task_ids: list[str] | None = None,
+        project_id: str | None = None,
+    ) -> str:
+        if bool(task_id) == bool(task_ids):
+            raise ToolError("Pass exactly one of task_id or task_ids.")
+        ids = [task_id] if task_id else list(task_ids or [])
         if project_id is not None:
             projects = await _guard(todo.list_projects())
             names = {p["id"]: p["name"] for p in projects}
             label = names.get(project_id, project_id)
         else:
             label = "the Inbox"
-        await _guard(todo.move_task(task_id, project_id))
-        return f"Task {task_id} moved to {label}."
+        if len(ids) == 1:
+            await _guard(todo.move_task(ids[0], project_id))
+            return f"Task {ids[0]} moved to {label}."
+        try:
+            await _guard(todo.move_tasks(ids, project_id))
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+        return f"Tasks {', '.join(ids)} moved to {label}."
 
     @mcp.tool(
         name="task_set_done",

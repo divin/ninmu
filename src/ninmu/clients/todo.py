@@ -157,9 +157,7 @@ class TodoClient:
             "create_tasks",
             {"items": [item], "client_request_id": uuid.uuid4().hex},
         )
-        results = payload.get("results", []) if isinstance(payload, dict) else []
-        if not results:
-            raise UpstreamError("Todo create_tasks returned no results")
+        results = _check_results(payload, "create_tasks")
         return {"id": results[0]["id"]}
 
     async def list_tasks(
@@ -254,7 +252,8 @@ class TodoClient:
             update["deadline"] = parse_deadline(deadline)
         if len(update) == 1:
             raise ValueError("update_task requires at least one field to change")
-        await self._call("update_tasks", {"updates": [update]})
+        payload = await self._call("update_tasks", {"updates": [update]})
+        _check_results(payload, "update_tasks")
         return {"id": task_id}
 
     async def move_task(self, task_id: str, project_id: str | None) -> dict[str, Any]:
@@ -295,20 +294,23 @@ class TodoClient:
 
     async def schedule_task(self, task_id: str, due_date: str) -> dict[str, Any]:
         """Set a task's due date from an ISO 8601 date or datetime."""
-        await self._call(
+        payload = await self._call(
             "schedule_tasks",
             {"ids": [task_id], "due": parse_due_date(due_date, self._timezone_name)},
         )
+        _check_results(payload, "schedule_tasks")
         return {"id": task_id}
 
     async def set_done(self, task_id: str, done: bool) -> dict[str, Any]:
         """Mark a task completed, or reopen it when ``done`` is false."""
         if done:
-            await self._call(
+            payload = await self._call(
                 "complete_tasks", {"ids": [task_id], "timezone": self._timezone_name}
             )
+            _check_results(payload, "complete_tasks")
         else:
-            await self._call("reopen_tasks", {"ids": [task_id]})
+            payload = await self._call("reopen_tasks", {"ids": [task_id]})
+            _check_results(payload, "reopen_tasks")
         return {"id": task_id, "done": done}
 
     async def add_comment(self, task_id: str, comment: str) -> dict[str, Any]:
@@ -318,7 +320,8 @@ class TodoClient:
 
     async def trash_task(self, task_id: str) -> dict[str, Any]:
         """Move a task to the Trash (restorable in the todo app)."""
-        await self._call("trash_tasks", {"ids": [task_id]})
+        payload = await self._call("trash_tasks", {"ids": [task_id]})
+        _check_results(payload, "trash_tasks")
         return {"id": task_id}
 
     async def _walk_pages(

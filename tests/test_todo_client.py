@@ -407,6 +407,27 @@ async def test_move_task_calls_move_tasks() -> None:
     assert len(calls["get_task"]) == 2
 
 
+async def test_move_tasks_batch_verifies_each() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    result = await client.move_tasks([TASK_ID, "other-id"], PROJECT_ID)
+
+    assert result == {"ids": [TASK_ID, "other-id"], "project_id": PROJECT_ID}
+    assert calls["move_tasks"] == [
+        {"ids": [TASK_ID, "other-id"], "project_id": PROJECT_ID}
+    ]
+    assert len(calls["get_task"]) == 2
+
+
+async def test_move_tasks_rejects_empty_and_oversize() -> None:
+    client = _client(_fake_todo_mcp()[0])
+    with pytest.raises(ValueError, match="at least one"):
+        await client.move_tasks([], PROJECT_ID)
+    with pytest.raises(ValueError, match="at most 50"):
+        await client.move_tasks([str(i) for i in range(51)], PROJECT_ID)
+
+
 async def test_move_task_detects_noop() -> None:
     """A move that reports success but leaves project_id unchanged fails."""
     client = _client(_noop_move_fake())
@@ -439,6 +460,39 @@ def _scope_change_fake() -> FastMCP:
         )
 
     return fake
+
+
+async def test_update_task_checks_results() -> None:
+    fake = FastMCP("Failed Update Fake")
+
+    @fake.tool
+    async def update_tasks(updates: list[dict]) -> dict:
+        return {"results": [{"id": updates[0]["id"], "status": "error"}]}
+
+    with pytest.raises(UpstreamError, match="failed for"):
+        await _client(fake).update_task(TASK_ID, title="New")
+
+
+async def test_trash_task_checks_results() -> None:
+    fake = FastMCP("Failed Trash Fake")
+
+    @fake.tool
+    async def trash_tasks(ids: list[str]) -> dict:
+        return {"results": [{"id": ids[0], "error": "not_permitted"}]}
+
+    with pytest.raises(UpstreamError, match="failed for"):
+        await _client(fake).trash_task(TASK_ID)
+
+
+async def test_create_task_checks_failed_result() -> None:
+    fake = FastMCP("Failed Create Fake")
+
+    @fake.tool
+    async def create_tasks(items: list[dict], client_request_id: str) -> dict:
+        return {"results": [{"id": TASK_ID, "status": "failed"}]}
+
+    with pytest.raises(UpstreamError, match="failed for"):
+        await _client(fake).create_task("Title")
 
 
 async def test_move_task_translates_scope_change() -> None:
