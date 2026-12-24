@@ -155,6 +155,8 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
             "next_cursor": None,
         }
 
+    state = {"project_id": PROJECT_ID}
+
     @fake.tool
     async def get_task(id: str, timezone: str | None = None) -> dict[str, object]:
         _record("get_task", {"id": id, "timezone": timezone})
@@ -166,7 +168,7 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                     "project": "Beats",
                     "description": "The left hinge is loose",
                 },
-                "project_id": PROJECT_ID,
+                "project_id": state["project_id"],
                 "priority": 2,
                 "due": {"date": "2026-12-24", "time": "09:30", "tz": "Europe/Berlin"},
                 "deadline": "0001-01-01",
@@ -184,7 +186,8 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
         ids: list[str], project_id: str | None = None
     ) -> dict[str, object]:
         _record("move_tasks", {"ids": ids, "project_id": project_id})
-        return {"results": [{"id": ids[0], "status": "moved"}]}
+        state["project_id"] = project_id
+        return {"results": [{"id": item, "status": "moved"} for item in ids]}
 
     @fake.tool
     async def schedule_tasks(
@@ -400,6 +403,48 @@ async def test_move_task_calls_move_tasks() -> None:
         {"ids": [TASK_ID], "project_id": PROJECT_ID},
         {"ids": [TASK_ID], "project_id": None},
     ]
+    # Read-back verification fetched the task after each move.
+    assert len(calls["get_task"]) == 2
+
+
+async def test_move_task_detects_noop() -> None:
+    """A move that reports success but leaves project_id unchanged fails."""
+    client = _client(_noop_move_fake())
+    with pytest.raises(UpstreamError, match="did not move"):
+        await client.move_task(TASK_ID, PROJECT_ID)
+
+
+def _noop_move_fake() -> FastMCP:
+    fake = FastMCP("Noop Move Fake")
+
+    @fake.tool
+    async def move_tasks(ids: list[str], project_id: str | None = None) -> dict:
+        # Claims success but never changes the task's project.
+        return {"results": [{"id": item, "status": "moved"} for item in ids]}
+
+    @fake.tool
+    async def get_task(id: str, timezone: str | None = None) -> dict:
+        return {"task": {"id": id, "project_id": None, "completed": False}}
+
+    return fake
+
+
+def _scope_change_fake() -> FastMCP:
+    fake = FastMCP("Scope Change Fake")
+
+    @fake.tool
+    async def move_tasks(ids: list[str], project_id: str | None = None) -> dict:
+        raise RuntimeError(
+            '{"error":"scope_change","message":"projects are shared differently"}'
+        )
+
+    return fake
+
+
+async def test_move_task_translates_scope_change() -> None:
+    client = _client(_scope_change_fake())
+    with pytest.raises(UpstreamError, match="shared differently"):
+        await client.move_task(TASK_ID, PROJECT_ID)
 
 
 async def test_update_task_with_no_fields_fails() -> None:

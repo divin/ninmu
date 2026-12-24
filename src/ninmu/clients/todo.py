@@ -258,9 +258,40 @@ class TodoClient:
         return {"id": task_id}
 
     async def move_task(self, task_id: str, project_id: str | None) -> dict[str, Any]:
-        """Move a task to another project, or to the Inbox when ``None``."""
-        await self._call("move_tasks", {"ids": [task_id], "project_id": project_id})
+        """Move one task to another project, or the Inbox when ``None``.
+
+        Verifies the move by re-fetching the task and checking its
+        ``project_id`` actually changed; a success response that left
+        the task in place raises ``UpstreamError``.
+        """
+        await self.move_tasks([task_id], project_id)
         return {"id": task_id, "project_id": project_id}
+
+    async def move_tasks(
+        self, task_ids: list[str], project_id: str | None
+    ) -> dict[str, Any]:
+        """Move up to 50 tasks to another project (or Inbox when ``None``).
+
+        Checks per-item results and re-fetches every task to verify
+        its ``project_id`` matches the target.
+        """
+        if not task_ids:
+            raise ValueError("move_tasks requires at least one task id")
+        if len(task_ids) > 50:
+            raise ValueError("move_tasks accepts at most 50 task ids")
+        payload = await self._call(
+            "move_tasks", {"ids": task_ids, "project_id": project_id}
+        )
+        _check_results(payload, "move_tasks")
+        for task_id in task_ids:
+            fetched = await self.get_task(task_id)
+            if fetched.get("project_id") != project_id:
+                raise UpstreamError(
+                    f"Todo move_tasks reported success but task {task_id} "
+                    f"did not move to project {project_id!r} "
+                    f"(still in {fetched.get('project_id')!r})"
+                )
+        return {"ids": task_ids, "project_id": project_id}
 
     async def schedule_task(self, task_id: str, due_date: str) -> dict[str, Any]:
         """Set a task's due date from an ISO 8601 date or datetime."""
@@ -324,11 +355,92 @@ class TodoClient:
         """Invoke one upstream tool, wrapping failures in ``UpstreamError``."""
         try:
             result = await self._toolset.direct_call_tool(tool_name, args)
-            return _mcp_json(result)
+            payload = _mcp_json(result)
+            if isinstance(payload, dict) and payload.get("error"):
+                raise UpstreamError(_translate_upstream_error(payload))
+            return payload
         except UpstreamError:
             raise
         except Exception as exc:
-            raise UpstreamError(f"Todo {tool_name} failed: {exc}") from exc
+            raise UpstreamError(_translate_exception(tool_name, exc)) from exc
+
+
+def _translate_upstream_error(payload: dict[str, Any]) -> str:
+    """Turn an upstream ``{"error", "message"}`` payload into a message."""
+    code = payload.get("error")
+    message = payload.get("message") or ""
+    if code == "scope_change":
+        return (
+            "upstream refused the move: the projects are shared differently; "
+            "move the task in the app UI instead"
+        )
+    if code == "not_permitted":
+        return (
+            "upstream refused the operation: not permitted for this token "
+            "(e.g. a task created with a different token); do it in the app UI"
+        )
+    return message or f"upstream error: {code}"
+
+
+def _translate_exception(tool_name: str, exc: Exception) -> str:
+    """Translate a client-side exception, recognising upstream error codes."""
+    text = str(exc)
+    for code, detail in (
+        ('"error":"scope_change"', "scope_change"),
+        ('"error": "scope_change"', "scope_change"),
+        ("scope_change", "scope_change"),
+    ):
+        if code in text:
+            return (
+                "upstream refused the move: the projects are shared differently; "
+                "move the task in the app UI instead"
+            )
+    if "not_permitted" in text:
+        return (
+            "upstream refused the operation: not permitted for this token "
+            "(e.g. a task created with a different token); do it in the app UI"
+        )
+    return f"Todo {tool_name} failed: {exc}"
+
+
+# Per-item result statuses that mean the item was not applied.
+_FAILURE_STATUSES = {
+    "error",
+    "failed",
+    "not_found",
+    "not_permitted",
+    "scope_change",
+    "conflict",
+    "refused",
+    "skipped",
+}
+
+
+def _check_results(payload: Any, tool_name: str) -> list[dict[str, Any]]:
+    """Verify a batch write's ``results``; raise naming failed ids.
+
+    Raises
+    ------
+    UpstreamError
+        When the payload has no results, a top-level error, or any
+        item with an ``error`` field or a failure status.
+    """
+    if isinstance(payload, dict) and payload.get("error"):
+        raise UpstreamError(_translate_upstream_error(payload))
+    results = payload.get("results", []) if isinstance(payload, dict) else []
+    if not results:
+        raise UpstreamError(f"Todo {tool_name} returned no results")
+    failed: list[str] = []
+    for result in results:
+        if not isinstance(result, dict):
+            failed.append("(unknown)")
+            continue
+        status = str(result.get("status", "")).lower()
+        if result.get("error") or status in _FAILURE_STATUSES:
+            failed.append(str(result.get("id", "(unknown)")))
+    if failed:
+        raise UpstreamError(f"Todo {tool_name} failed for: {', '.join(failed)}")
+    return results
 
 
 def parse_deadline(value: str) -> str:
