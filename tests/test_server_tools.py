@@ -134,6 +134,16 @@ class FakeTodo:
             "start": "2026-12-20",
             "recurrence": "every week",
             "estimate_minutes": 45,
+            "labels": ["home", "urgent"],
+            "section": "Repairs",
+            "subtasks": [
+                {"id": "sub-1", "title": "Loosen hinge", "completed": True},
+                {"id": "sub-2", "title": "Replace bolt", "completed": False},
+            ],
+            "comments": [
+                {"body": "Ordered the bolt"},
+                {"body": "Still waiting"},
+            ],
             "completed": False,
             "description": "The left hinge is loose",
         }
@@ -436,6 +446,12 @@ async def test_task_get_summary(client: Client) -> None:
     assert "Start: 2026-12-20" in result.data
     assert "Recurrence: every week" in result.data
     assert "Estimate: 45 minutes" in result.data
+    assert "Labels: home, urgent" in result.data
+    assert "Section: Repairs" in result.data
+    assert "  [x] Loosen hinge" in result.data
+    assert "  [ ] Replace bolt" in result.data
+    assert "Recent comments:" in result.data
+    assert "  - Still waiting" in result.data
     assert "Project: Beats" in result.data
     assert "Priority: high" in result.data
     assert "Bucket" not in result.data

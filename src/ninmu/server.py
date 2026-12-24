@@ -470,6 +470,21 @@ def build_server(
         priority = task.get("priority")
         if priority:
             lines.append(f"Priority: {_PRIORITY_NAMES.get(priority, f'p{priority}')}")
+        if task.get("labels"):
+            lines.append(f"Labels: {', '.join(task['labels'])}")
+        if task.get("section"):
+            lines.append(f"Section: {task['section']}")
+        subtasks = task.get("subtasks") or []
+        if subtasks:
+            lines.append("Subtasks:")
+            for subtask in subtasks:
+                mark = "x" if subtask.get("completed") else " "
+                lines.append(f"  [{mark}] {subtask.get('title', '(untitled)')}")
+        comments = task.get("comments") or []
+        if comments:
+            lines.append("Recent comments:")
+            for comment in comments[-5:]:
+                lines.append(f"  - {comment.get('body', '')}")
         description = task.get("description")
         if description:
             lines.extend(["", description])

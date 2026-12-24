@@ -167,13 +167,27 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                     "title": "Fix garage door",
                     "project": "Beats",
                     "description": "The left hinge is loose",
+                    "labels": ["home", "urgent"],
                 },
                 "project_id": state["project_id"],
                 "priority": 2,
                 "due": {"date": "2026-12-24", "time": "09:30", "tz": "Europe/Berlin"},
                 "deadline": "0001-01-01",
+                "section": "Repairs",
                 "completed": False,
-            }
+            },
+            "subtasks": [
+                {
+                    "id": "sub-1",
+                    "untrusted_text": {"title": "Loosen hinge"},
+                    "completed": True,
+                },
+                {"id": "sub-2", "title": "Replace bolt", "completed": False},
+            ],
+            "comments": [
+                {"body": "Ordered the bolt", "created_at": "2026-12-22T10:00:00Z"},
+                {"text": "Still waiting", "created_at": "2026-12-23T10:00:00Z"},
+            ],
         }
 
     @fake.tool
@@ -447,6 +461,22 @@ async def test_update_task_rejects_bad_deadline() -> None:
         await client.update_task(TASK_ID, deadline="2026-13-01")
     with pytest.raises(ValueError, match="deadline"):
         await client.update_task(TASK_ID, deadline="2026-12-22T10:00:00")
+
+
+async def test_get_task_enriches_subtasks_comments_labels_section() -> None:
+    fake, _calls = _fake_todo_mcp()
+    task = await _client(fake).get_task(TASK_ID)
+
+    assert task["labels"] == ["home", "urgent"]
+    assert task["section"] == "Repairs"
+    assert task["subtasks"] == [
+        {"id": "sub-1", "title": "Loosen hinge", "completed": True},
+        {"id": "sub-2", "title": "Replace bolt", "completed": False},
+    ]
+    assert task["comments"] == [
+        {"body": "Ordered the bolt", "created_at": "2026-12-22T10:00:00Z"},
+        {"body": "Still waiting", "created_at": "2026-12-23T10:00:00Z"},
+    ]
 
 
 async def test_move_task_calls_move_tasks() -> None:

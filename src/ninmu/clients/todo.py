@@ -224,15 +224,24 @@ class TodoClient:
         return await self._walk_pages("search_tasks", args, limit)
 
     async def get_task(self, task_id: str) -> dict[str, Any]:
-        """Fetch one task, including its description."""
+        """Fetch one task, including description, subtasks and comments.
+
+        Upstream returns the task under ``task`` with ``subtasks`` and
+        ``comments`` as siblings; both are normalized onto the result.
+        """
         payload = await self._call(
             "get_task", {"id": task_id, "timezone": self._timezone_name}
         )
-        # get_task nests the task under "task" (unlike list/search, which
-        # return flat task objects).
+        subtasks: list[dict[str, Any]] = []
+        comments: list[dict[str, Any]] = []
         if isinstance(payload, dict) and isinstance(payload.get("task"), dict):
+            subtasks = _normalize_subtasks(payload.get("subtasks"))
+            comments = _normalize_comments(payload.get("comments"))
             payload = payload["task"]
-        return _normalize_task(payload, include_description=True)
+        normalized = _normalize_task(payload, include_description=True)
+        normalized["subtasks"] = subtasks
+        normalized["comments"] = comments
+        return normalized
 
     async def update_task(
         self,
@@ -586,6 +595,67 @@ def _deadline_string(deadline: Any) -> str | None:
     return None if value == _UNSET_DATE else value
 
 
+def _label_names(*sources: Any) -> list[str]:
+    """Collect label names from the first non-empty source."""
+    for source in sources:
+        if isinstance(source, list):
+            names = [
+                item.get("name") if isinstance(item, dict) else item for item in source
+            ]
+            names = [str(name) for name in names if name]
+            if names:
+                return names
+    return []
+
+
+def _section_name(section: Any) -> str | None:
+    """Return a section name from a string or ``{"name": ...}`` payload."""
+    if isinstance(section, str) and section:
+        return section
+    if isinstance(section, dict):
+        name = section.get("name")
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
+def _normalize_subtasks(raw: Any) -> list[dict[str, Any]]:
+    """Flatten subtasks to id/title/completed."""
+    if not isinstance(raw, list):
+        return []
+    subtasks = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = _untrusted_text(item)
+        subtasks.append(
+            {
+                "id": item.get("id"),
+                "title": text.get("title") or item.get("title") or "(untitled)",
+                "completed": bool(item.get("completed")),
+            }
+        )
+    return subtasks
+
+
+def _normalize_comments(raw: Any) -> list[dict[str, Any]]:
+    """Flatten comments to body/created_at, dropping body-less entries."""
+    if not isinstance(raw, list):
+        return []
+    comments = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        body = item.get("body") or item.get("text") or ""
+        if not isinstance(body, str) or not body:
+            continue
+        entry: dict[str, Any] = {"body": body}
+        if item.get("created_at"):
+            entry["created_at"] = item["created_at"]
+        comments.append(entry)
+    return comments
+
+
 def _start_string(start: Any) -> str | None:
     """Return a task start date (or ``"someday"``), or ``None`` when unset."""
     if not isinstance(start, str) or not start:
@@ -617,6 +687,8 @@ def _normalize_task(
         ),
         "completed": bool(payload.get("completed")),
     }
+    normalized["labels"] = _label_names(text.get("labels"), payload.get("labels"))
+    normalized["section"] = _section_name(payload.get("section"))
     if include_description:
         normalized["description"] = text.get("description") or payload.get(
             "description"
