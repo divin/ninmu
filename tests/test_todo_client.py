@@ -83,6 +83,11 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
         include_completed: bool = False,
         due_to: str | None = None,
         timezone: str | None = None,
+        priority: int | None = None,
+        view: str | None = None,
+        blocked: bool | None = None,
+        available: bool | None = None,
+        label: str | None = None,
     ) -> dict[str, object]:
         _record(
             "list_tasks",
@@ -93,6 +98,11 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
                 "include_completed": include_completed,
                 "due_to": due_to,
                 "timezone": timezone,
+                "priority": priority,
+                "view": view,
+                "blocked": blocked,
+                "available": available,
+                "label": label,
             },
         )
         if cursor is None:
@@ -362,6 +372,21 @@ async def test_create_task_rejects_blank_title_and_bad_priority() -> None:
         await client.create_task("   ")
     with pytest.raises(ValueError, match="priority"):
         await client.create_task("X", priority=5)
+
+
+async def test_list_tasks_passes_filters() -> None:
+    fake, calls = _fake_todo_mcp()
+
+    await _client(fake).list_tasks(
+        priority=1, view="today", blocked=False, available=True, label="urgent"
+    )
+
+    args = calls["list_tasks"][0]
+    assert args["priority"] == 1
+    assert args["view"] == "today"
+    assert args["blocked"] is False
+    assert args["available"] is True
+    assert args["label"] == "urgent"
 
 
 async def test_list_tasks_walks_cursor_until_limit() -> None:

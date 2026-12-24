@@ -21,6 +21,9 @@ from ninmu.config import Config
 # 1 is the highest, 4 is the default.
 _PRIORITY_NAMES = {1: "highest", 2: "high", 3: "medium", 4: "default"}
 
+# Views accepted by upstream list_tasks.
+_LIST_VIEWS = {"all", "inbox", "today", "upcoming", "someday", "anytime"}
+
 
 async def _guard(awaitable):
     """Await an upstream call, turning UpstreamError into a ToolError."""
@@ -304,9 +307,11 @@ def build_server(
         description=(
             "List tasks. Optional: project_id (omit for all projects), "
             "search text, include_done (default hides done tasks), limit, "
-            "offset (start at this result, for paging past one page). "
-            "With search, results come from a text search and are "
-            "filtered by project_id when given."
+            "offset (start at this result, for paging past one page), "
+            "priority (1 highest to 4), view (all, inbox, today, upcoming, "
+            "someday, anytime), blocked, available, label. With search, "
+            "results come from a text search and are filtered by project_id "
+            "when given; the other filters apply only without search."
         ),
     )
     async def task_list(
@@ -315,7 +320,18 @@ def build_server(
         include_done: bool = False,
         limit: int | None = None,
         offset: int = 0,
+        priority: int | None = None,
+        view: str | None = None,
+        blocked: bool | None = None,
+        available: bool | None = None,
+        label: str | None = None,
     ) -> str:
+        if priority is not None and not 1 <= priority <= 4:
+            raise ToolError("priority must be between 1 (highest) and 4 (default).")
+        if view is not None and view not in _LIST_VIEWS:
+            raise ToolError(
+                f"Invalid view: {view!r}. Use one of: {', '.join(sorted(_LIST_VIEWS))}."
+            )
         limit = _validate_limit(
             limit if limit is not None else config.list_default_limit, config
         )
@@ -341,6 +357,11 @@ def build_server(
                     project_id=project_id,
                     include_completed=include_done,
                     limit=offset + limit + 1,
+                    priority=priority,
+                    view=view,
+                    blocked=blocked,
+                    available=available,
+                    label=label,
                 )
             )
         tasks, has_more = _paginate(fetched, offset, limit)

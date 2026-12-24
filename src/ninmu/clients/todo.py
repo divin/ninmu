@@ -179,6 +179,11 @@ class TodoClient:
         include_completed: bool = False,
         limit: int | None = 100,
         due_to: str | None = None,
+        priority: int | None = None,
+        view: str | None = None,
+        blocked: bool | None = None,
+        available: bool | None = None,
+        label: str | None = None,
     ) -> list[dict[str, Any]]:
         """List tasks, walking cursor pages until ``limit`` or the end.
 
@@ -202,6 +207,18 @@ class TodoClient:
             args["project_id"] = project_id
         if due_to is not None:
             args["due_to"] = due_to
+        if priority is not None:
+            if not 1 <= priority <= 4:
+                raise ValueError("priority must be between 1 (highest) and 4 (default)")
+            args["priority"] = priority
+        if view is not None:
+            args["view"] = view
+        if blocked is not None:
+            args["blocked"] = blocked
+        if available is not None:
+            args["available"] = available
+        if label is not None:
+            args["label"] = label
         return await self._walk_pages("list_tasks", args, limit)
 
     async def search_tasks(

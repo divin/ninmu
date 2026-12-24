@@ -73,9 +73,32 @@ class FakeTodo:
         return {"id": "created-id"}
 
     async def list_tasks(
-        self, *, project_id=None, include_completed=False, limit=100, due_to=None
+        self,
+        *,
+        project_id=None,
+        include_completed=False,
+        limit=100,
+        due_to=None,
+        priority=None,
+        view=None,
+        blocked=None,
+        available=None,
+        label=None,
     ):
-        self.calls.append(("list_tasks", project_id, include_completed, limit, due_to))
+        self.calls.append(
+            (
+                "list_tasks",
+                project_id,
+                include_completed,
+                limit,
+                due_to,
+                priority,
+                view,
+                blocked,
+                available,
+                label,
+            )
+        )
         return [
             {
                 "id": TASK_ID,
@@ -517,6 +540,39 @@ async def test_task_create_and_update_with_new_fields(
         await client.call_tool("task_create", {"title": "X", "start": "next Friday"})
     with pytest.raises(Exception, match="estimate_minutes"):
         await client.call_tool("task_create", {"title": "X", "estimate_minutes": 0})
+
+
+async def test_task_list_passes_filters(client: Client, todo: FakeTodo) -> None:
+    result = await client.call_tool(
+        "task_list",
+        {
+            "priority": 1,
+            "view": "today",
+            "blocked": False,
+            "available": True,
+            "label": "urgent",
+        },
+    )
+    assert "Fix garage door" in result.data
+    assert todo.calls[0] == (
+        "list_tasks",
+        None,
+        False,
+        21,
+        None,
+        1,
+        "today",
+        False,
+        True,
+        "urgent",
+    )
+
+
+async def test_task_list_rejects_bad_view_and_priority(client: Client) -> None:
+    with pytest.raises(Exception, match="view"):
+        await client.call_tool("task_list", {"view": "tomorrow"})
+    with pytest.raises(Exception, match="priority"):
+        await client.call_tool("task_list", {"priority": 9})
 
 
 async def test_task_update_rejects_bad_deadline(client: Client) -> None:
