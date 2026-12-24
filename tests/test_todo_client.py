@@ -155,7 +155,7 @@ def _fake_todo_mcp() -> tuple[FastMCP, dict[str, list[dict[str, Any]]]]:
             "next_cursor": None,
         }
 
-    state = {"project_id": PROJECT_ID}
+    state: dict[str, str | None] = {"project_id": PROJECT_ID}
 
     @fake.tool
     async def get_task(id: str, timezone: str | None = None) -> dict[str, object]:
