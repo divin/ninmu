@@ -121,6 +121,39 @@ def _validate_deadline(deadline: str | None) -> str | None:
     return deadline
 
 
+def _validate_start(start: str | None) -> str | None:
+    """Validate a start date or ``"someday"``."""
+    if start is None:
+        return None
+    if start == "someday":
+        return start
+    try:
+        date.fromisoformat(start)
+    except ValueError as e:
+        raise ToolError(
+            f"Invalid start: {start!r}. Use a date, e.g. 2026-04-01, or 'someday'."
+        ) from e
+    return start
+
+
+def _validate_recurrence(recurrence: str | None) -> str | None:
+    """Validate a non-empty recurrence string."""
+    if recurrence is None:
+        return None
+    if not recurrence.strip():
+        raise ToolError("recurrence must not be empty.")
+    return recurrence
+
+
+def _validate_estimate_minutes(estimate_minutes: int | None) -> int | None:
+    """Validate an estimate of 1 to 10080 minutes."""
+    if estimate_minutes is None:
+        return None
+    if isinstance(estimate_minutes, bool) or not 1 <= estimate_minutes <= 10080:
+        raise ToolError("estimate_minutes must be between 1 and 10080.")
+    return estimate_minutes
+
+
 def _today_in_timezone(timezone_name: str) -> date:
     """Return today's date as seen in the configured IANA timezone."""
     from zoneinfo import ZoneInfo
@@ -212,7 +245,9 @@ def build_server(
         description=(
             "Create a task. Optional: project_id (omit for the Inbox), "
             "description, due_date (ISO date, e.g. 2026-04-01), priority "
-            "(1 highest, 4 default). Returns the new task id."
+            "(1 highest, 4 default), deadline (YYYY-MM-DD), start "
+            "(YYYY-MM-DD or 'someday'), recurrence (e.g. 'every day'), "
+            "estimate_minutes (1-10080). Returns the new task id."
         ),
     )
     async def task_create(
@@ -221,8 +256,16 @@ def build_server(
         description: str | None = None,
         due_date: str | None = None,
         priority: int | None = None,
+        deadline: str | None = None,
+        start: str | None = None,
+        recurrence: str | None = None,
+        estimate_minutes: int | None = None,
     ) -> str:
         due = _validate_due_date(due_date)
+        deadline = _validate_deadline(deadline)
+        start = _validate_start(start)
+        recurrence = _validate_recurrence(recurrence)
+        estimate_minutes = _validate_estimate_minutes(estimate_minutes)
         if priority is not None and not 1 <= priority <= 4:
             raise ToolError("priority must be between 1 (highest) and 4 (default).")
         try:
@@ -232,6 +275,10 @@ def build_server(
                 description=description,
                 due_date=due,
                 priority=priority,
+                deadline=deadline,
+                start=start,
+                recurrence=recurrence,
+                estimate_minutes=estimate_minutes,
             )
         except ValueError as e:
             raise ToolError(str(e)) from e
@@ -240,6 +287,10 @@ def build_server(
             for part in (
                 description and "description set",
                 due and f"due {due[:10]}",
+                deadline and f"deadline {deadline}",
+                start and f"start {start}",
+                recurrence and f"recurrence {recurrence}",
+                estimate_minutes is not None and f"estimate {estimate_minutes} min",
                 priority is not None and f"priority {priority}",
             )
             if part
@@ -398,7 +449,7 @@ def build_server(
 
     @mcp.tool(
         name="task_get",
-        description="Fetch one task by id: title, description, due date, deadline, project, priority, done.",
+        description="Fetch one task by id: title, description, due date, deadline, start, recurrence, estimate, project, priority, done.",
     )
     async def task_get(task_id: str) -> str:
         task = await _guard(todo.get_task(task_id))
@@ -409,6 +460,12 @@ def build_server(
             lines.append(f"Due: {task['due']}")
         if task.get("deadline"):
             lines.append(f"Deadline: {task['deadline']}")
+        if task.get("start"):
+            lines.append(f"Start: {task['start']}")
+        if task.get("recurrence"):
+            lines.append(f"Recurrence: {task['recurrence']}")
+        if task.get("estimate_minutes") is not None:
+            lines.append(f"Estimate: {task['estimate_minutes']} minutes")
         lines.append(f"Project: {task.get('project') or 'Inbox'}")
         priority = task.get("priority")
         if priority:
@@ -424,7 +481,9 @@ def build_server(
             "Update a task. Only provided fields change. "
             "priority: 1 highest, 4 default. "
             "due_date: ISO date, e.g. 2026-04-01 (do-on date). "
-            "deadline: YYYY-MM-DD must-be-done-by date, separate from due_date."
+            "deadline: YYYY-MM-DD must-be-done-by date, separate from due_date. "
+            "start: YYYY-MM-DD or 'someday'. recurrence: e.g. 'every day'. "
+            "estimate_minutes: 1-10080."
         ),
     )
     async def task_update(
@@ -434,9 +493,15 @@ def build_server(
         due_date: str | None = None,
         priority: int | None = None,
         deadline: str | None = None,
+        start: str | None = None,
+        recurrence: str | None = None,
+        estimate_minutes: int | None = None,
     ) -> str:
         due = _validate_due_date(due_date)
         deadline = _validate_deadline(deadline)
+        start = _validate_start(start)
+        recurrence = _validate_recurrence(recurrence)
+        estimate_minutes = _validate_estimate_minutes(estimate_minutes)
         if priority is not None and not 1 <= priority <= 4:
             raise ToolError("priority must be between 1 (highest) and 4 (default).")
         changed: list[str] = []
@@ -445,6 +510,9 @@ def build_server(
             or description is not None
             or priority is not None
             or deadline is not None
+            or start is not None
+            or recurrence is not None
+            or estimate_minutes is not None
         ):
             try:
                 await todo.update_task(
@@ -453,6 +521,9 @@ def build_server(
                     description=description,
                     priority=priority,
                     deadline=deadline,
+                    start=start,
+                    recurrence=recurrence,
+                    estimate_minutes=estimate_minutes,
                 )
             except ValueError as e:
                 raise ToolError(str(e)) from e
@@ -463,6 +534,9 @@ def build_server(
                     ("description", description),
                     ("priority", priority),
                     ("deadline", deadline),
+                    ("start", start),
+                    ("recurrence", recurrence),
+                    ("estimate_minutes", estimate_minutes),
                 )
                 if value is not None
             )

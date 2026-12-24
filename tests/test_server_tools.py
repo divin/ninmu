@@ -44,10 +44,31 @@ class FakeTodo:
         ]
 
     async def create_task(
-        self, title, *, project_id=None, description=None, due_date=None, priority=None
+        self,
+        title,
+        *,
+        project_id=None,
+        description=None,
+        due_date=None,
+        priority=None,
+        deadline=None,
+        start=None,
+        recurrence=None,
+        estimate_minutes=None,
     ):
         self.calls.append(
-            ("create_task", title, project_id, description, due_date, priority)
+            (
+                "create_task",
+                title,
+                project_id,
+                description,
+                due_date,
+                priority,
+                deadline,
+                start,
+                recurrence,
+                estimate_minutes,
+            )
         )
         return {"id": "created-id"}
 
@@ -110,15 +131,37 @@ class FakeTodo:
             "priority": 2,
             "due": "2026-12-24",
             "deadline": "2026-12-22",
+            "start": "2026-12-20",
+            "recurrence": "every week",
+            "estimate_minutes": 45,
             "completed": False,
             "description": "The left hinge is loose",
         }
 
     async def update_task(
-        self, task_id, *, title=None, description=None, priority=None, deadline=None
+        self,
+        task_id,
+        *,
+        title=None,
+        description=None,
+        priority=None,
+        deadline=None,
+        start=None,
+        recurrence=None,
+        estimate_minutes=None,
     ):
         self.calls.append(
-            ("update_task", task_id, title, description, priority, deadline)
+            (
+                "update_task",
+                task_id,
+                title,
+                description,
+                priority,
+                deadline,
+                start,
+                recurrence,
+                estimate_minutes,
+            )
         )
         return {"id": task_id}
 
@@ -275,7 +318,9 @@ async def test_task_create_lands_in_inbox_by_default(
 ) -> None:
     result = await client.call_tool("task_create", {"title": "Fix the bike"})
     assert result.data == 'Created task created-id "Fix the bike" in the Inbox.'
-    assert todo.calls == [("create_task", "Fix the bike", None, None, None, None)]
+    assert todo.calls == [
+        ("create_task", "Fix the bike", None, None, None, None, None, None, None, None)
+    ]
 
 
 async def test_task_create_with_project_and_extras(
@@ -302,6 +347,10 @@ async def test_task_create_with_project_and_extras(
             "Left hinge is loose",
             "2026-04-01",
             1,
+            None,
+            None,
+            None,
+            None,
         )
     ]
 
@@ -384,6 +433,9 @@ async def test_task_get_summary(client: Client) -> None:
     assert result.data.startswith(f"Task {TASK_ID}: Fix garage door")
     assert "Due: 2026-12-24" in result.data
     assert "Deadline: 2026-12-22" in result.data
+    assert "Start: 2026-12-20" in result.data
+    assert "Recurrence: every week" in result.data
+    assert "Estimate: 45 minutes" in result.data
     assert "Project: Beats" in result.data
     assert "Priority: high" in result.data
     assert "Bucket" not in result.data
@@ -396,7 +448,7 @@ async def test_task_update_only_provided_fields(client: Client, todo: FakeTodo) 
         {"task_id": TASK_ID, "title": "Renamed", "due_date": "2026-05-01"},
     )
     assert todo.calls == [
-        ("update_task", TASK_ID, "Renamed", None, None, None),
+        ("update_task", TASK_ID, "Renamed", None, None, None, None, None, None),
         ("schedule_task", TASK_ID, "2026-05-01"),
     ]
     assert result.data == f"Task {TASK_ID} updated (title, due_date)."
@@ -406,8 +458,49 @@ async def test_task_update_with_deadline(client: Client, todo: FakeTodo) -> None
     result = await client.call_tool(
         "task_update", {"task_id": TASK_ID, "deadline": "2026-12-22"}
     )
-    assert todo.calls == [("update_task", TASK_ID, None, None, None, "2026-12-22")]
+    assert todo.calls == [
+        ("update_task", TASK_ID, None, None, None, "2026-12-22", None, None, None)
+    ]
     assert result.data == f"Task {TASK_ID} updated (deadline)."
+
+
+async def test_task_create_and_update_with_new_fields(
+    client: Client, todo: FakeTodo
+) -> None:
+    created = await client.call_tool(
+        "task_create",
+        {
+            "title": "Daily standup",
+            "deadline": "2026-12-31",
+            "start": "someday",
+            "recurrence": "every day",
+            "estimate_minutes": 30,
+        },
+    )
+    assert "deadline 2026-12-31" in created.data
+    assert "start someday" in created.data
+    assert "recurrence every day" in created.data
+    assert "estimate 30 min" in created.data
+    updated = await client.call_tool(
+        "task_update",
+        {"task_id": TASK_ID, "start": "2026-12-20", "estimate_minutes": 45},
+    )
+    assert updated.data == f"Task {TASK_ID} updated (start, estimate_minutes)."
+    assert todo.calls[1] == (
+        "update_task",
+        TASK_ID,
+        None,
+        None,
+        None,
+        None,
+        "2026-12-20",
+        None,
+        45,
+    )
+    with pytest.raises(Exception, match="start"):
+        await client.call_tool("task_create", {"title": "X", "start": "next Friday"})
+    with pytest.raises(Exception, match="estimate_minutes"):
+        await client.call_tool("task_create", {"title": "X", "estimate_minutes": 0})
 
 
 async def test_task_update_rejects_bad_deadline(client: Client) -> None:

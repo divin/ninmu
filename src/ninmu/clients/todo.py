@@ -117,6 +117,10 @@ class TodoClient:
         description: str | None = None,
         due_date: str | None = None,
         priority: int | None = None,
+        deadline: str | None = None,
+        start: str | None = None,
+        recurrence: str | None = None,
+        estimate_minutes: int | None = None,
     ) -> dict[str, Any]:
         """Create a task; omitting ``project_id`` lands it in the Inbox.
 
@@ -153,6 +157,14 @@ class TodoClient:
             item["due"] = parse_due_date(due_date, self._timezone_name)
         if priority is not None:
             item["priority"] = priority
+        if deadline is not None:
+            item["deadline"] = parse_deadline(deadline)
+        if start is not None:
+            item["start"] = parse_start(start)
+        if recurrence is not None:
+            item["recurrence"] = parse_recurrence(recurrence)
+        if estimate_minutes is not None:
+            item["estimate_minutes"] = parse_estimate_minutes(estimate_minutes)
         payload = await self._call(
             "create_tasks",
             {"items": [item], "client_request_id": uuid.uuid4().hex},
@@ -230,6 +242,9 @@ class TodoClient:
         description: str | None = None,
         priority: int | None = None,
         deadline: str | None = None,
+        start: str | None = None,
+        recurrence: str | None = None,
+        estimate_minutes: int | None = None,
     ) -> dict[str, Any]:
         """Update a task's title, description, priority, or deadline.
 
@@ -250,6 +265,12 @@ class TodoClient:
             update["priority"] = priority
         if deadline is not None:
             update["deadline"] = parse_deadline(deadline)
+        if start is not None:
+            update["start"] = parse_start(start)
+        if recurrence is not None:
+            update["recurrence"] = parse_recurrence(recurrence)
+        if estimate_minutes is not None:
+            update["estimate_minutes"] = parse_estimate_minutes(estimate_minutes)
         if len(update) == 1:
             raise ValueError("update_task requires at least one field to change")
         payload = await self._call("update_tasks", {"updates": [update]})
@@ -464,6 +485,37 @@ def parse_deadline(value: str) -> str:
     return candidate
 
 
+def parse_start(value: str) -> str:
+    """Validate a task start: a ``YYYY-MM-DD`` date or ``"someday"``."""
+    candidate = value.strip()
+    if candidate == "someday":
+        return candidate
+    try:
+        date.fromisoformat(candidate)
+    except ValueError as exc:
+        raise ValueError(
+            'start must be an ISO 8601 date (YYYY-MM-DD) or "someday"'
+        ) from exc
+    if candidate == _UNSET_DATE:
+        raise ValueError('start must be an ISO 8601 date (YYYY-MM-DD) or "someday"')
+    return candidate
+
+
+def parse_recurrence(value: str) -> str:
+    """Validate a recurrence string (free text, e.g. ``"every day"``)."""
+    candidate = value.strip()
+    if not candidate:
+        raise ValueError("recurrence must not be empty")
+    return candidate
+
+
+def parse_estimate_minutes(value: int) -> int:
+    """Validate an estimate in whole minutes, 1 to 10080 (one week)."""
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 10080:
+        raise ValueError("estimate_minutes must be an integer between 1 and 10080")
+    return value
+
+
 def parse_due_date(value: str, timezone_name: str) -> dict[str, Any]:
     """Validate and normalize an ISO 8601 due date to a floating due payload.
 
@@ -534,6 +586,13 @@ def _deadline_string(deadline: Any) -> str | None:
     return None if value == _UNSET_DATE else value
 
 
+def _start_string(start: Any) -> str | None:
+    """Return a task start date (or ``"someday"``), or ``None`` when unset."""
+    if not isinstance(start, str) or not start:
+        return None
+    return None if start == _UNSET_DATE else start
+
+
 def _normalize_task(
     payload: Any, *, include_description: bool = False
 ) -> dict[str, Any]:
@@ -549,6 +608,13 @@ def _normalize_task(
         "priority": payload.get("priority"),
         "due": _due_date_string(payload.get("due")),
         "deadline": _deadline_string(payload.get("deadline")),
+        "start": _start_string(payload.get("start")),
+        "recurrence": payload.get("recurrence") or None,
+        "estimate_minutes": (
+            int(payload["estimate_minutes"])
+            if isinstance(payload.get("estimate_minutes"), (int, float))
+            else None
+        ),
         "completed": bool(payload.get("completed")),
     }
     if include_description:

@@ -285,6 +285,63 @@ async def test_create_task_omits_unset_fields_and_project() -> None:
     ]
 
 
+async def test_create_task_sends_deadline_start_recurrence_estimate() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    await client.create_task(
+        "Daily standup",
+        deadline="2026-12-31",
+        start="someday",
+        recurrence="every day",
+        estimate_minutes=30,
+    )
+
+    assert calls["create_tasks"][0]["items"] == [
+        {
+            "title": "Daily standup",
+            "deadline": "2026-12-31",
+            "start": "someday",
+            "recurrence": "every day",
+            "estimate_minutes": 30,
+        }
+    ]
+
+
+async def test_create_task_rejects_bad_start_and_estimate() -> None:
+    client = _client()
+    with pytest.raises(ValueError, match="start"):
+        await client.create_task("X", start="next Friday")
+    with pytest.raises(ValueError, match="estimate_minutes"):
+        await client.create_task("X", estimate_minutes=0)
+    with pytest.raises(ValueError, match="estimate_minutes"):
+        await client.create_task("X", estimate_minutes=10081)
+    with pytest.raises(ValueError, match="recurrence"):
+        await client.create_task("X", recurrence="  ")
+
+
+async def test_update_task_sends_start_recurrence_estimate() -> None:
+    fake, calls = _fake_todo_mcp()
+    client = _client(fake)
+
+    await client.update_task(
+        TASK_ID, start="2026-12-20", recurrence="every week", estimate_minutes=45
+    )
+
+    assert calls["update_tasks"] == [
+        {
+            "updates": [
+                {
+                    "id": TASK_ID,
+                    "start": "2026-12-20",
+                    "recurrence": "every week",
+                    "estimate_minutes": 45,
+                }
+            ]
+        }
+    ]
+
+
 async def test_create_task_rejects_blank_title_and_bad_priority() -> None:
     client = _client()
     with pytest.raises(ValueError, match="title"):
